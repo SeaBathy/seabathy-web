@@ -8,7 +8,7 @@ const VERSION = '0.4.4';
 const CACHE = `seabathy-${VERSION}`;
 // Zones, names and ramps: each is kept the first time it is fetched, and stays through app
 // updates. Raise the number when a file in data/ changes.
-const DATA = 'seabathy-data-2';
+const DATA = 'seabathy-data-3';
 const FILES = [
   './',
   'index.html',
