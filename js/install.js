@@ -5,10 +5,11 @@ import { setting } from './db.js';
 import * as updates from './updates.js';
 import { add, button, card, closeSheet, confirmCard, el, openSheet, refreshSheet, topSheet, heading, note, row, toast, toggle } from './ui.js';
 
-export const VERSION = '0.4.3';
+export const VERSION = '0.4.4';
 /** Raise when the wording changes in a way people should agree to again. */
 const TERMS_VERSION = 1;
 const TERMS_URL = 'https://seabathy.com/terms';
+const PRIVACY_URL = 'https://seabathy.com/privacy';
 const SUMMARY = 'SeaBathy is not a nautical chart and must not be used for navigation.';
 const POINTS = [
   'Depths and maps come from free public data and from the files you load. They can be wrong, missing or out of date.',
@@ -192,6 +193,7 @@ export function openAbout() {
       note('An MBTiles file must be converted first, on a computer: pmtiles convert chart.mbtiles chart.pmtiles (the free "pmtiles" tool from Protomaps).'),
       heading('PRIVACY'),
       note('Your position, waypoints and charts stay on this phone. The app talks only to: the map servers of the maps you turn on; the depth servers when you download depths (GMRT; for high detail IMAS or AusSeabed, NOAA, the Canadian Hydrographic Service, EMODnet, LINZ or Digital Earth Pacific, depending on where the box is); its own web address, to look for a newer version of itself; and any web address you add yourself. They see the usual things a web request shows (your internet address and the area of map asked for). A survey in an unusual map projection makes the app ask epsg.io once for that projection\'s definition.'),
+      row('Privacy policy', PRIVACY_URL, () => window.open(PRIVACY_URL, '_blank', 'noopener')),
       heading('CREDITS'),
       note('High-detail depths, Australia: Flukes, E. (2026). Multi-resolution bathymetry composite surface for Australian waters (EEZ) [Dataset]. Institute for Marine and Antarctic Studies. https://doi.org/10.25959/Y9VF-V723. Licence: CC BY 4.0. Not to be used for navigation. While IMAS\'s server is closed: Geoscience Australia, AusBathyTopo depth models, and AusSeabed surveys (Geoscience Australia and partners), CC BY 4.0.'),
       note('High-detail depths, USA: NOAA National Centers for Environmental Information, coastal digital elevation models. US public domain. Not to be used for navigation.'),
