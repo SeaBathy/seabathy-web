@@ -162,7 +162,14 @@ export async function list() {
   try {
     for await (const [name, handle] of dir.entries()) {
       if (handle.kind !== 'file') continue;
-      const file = await handle.getFile();
+      let file;
+      try {
+        file = await handle.getFile();
+      } catch (error) {
+        // Deleted while the folder was being listed (a chart just removed): it's gone, not an error.
+        if (error?.name === 'NotFoundError') continue;
+        throw error;
+      }
       out.push({ name, size: file.size, modified: file.lastModified });
     }
   } catch {
