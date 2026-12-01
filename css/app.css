@@ -340,6 +340,8 @@ body.card-on .maplibregl-ctrl-bottom-right, body.tool-on .maplibregl-ctrl-bottom
 .wrow-name { display: block; font-size: 14.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wrow-pos { display: block; font: 11px/1.4 var(--mono); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wrow .mini { min-height: 32px; font-size: 11px; }
+.saved-maps { margin-bottom: 4px; border-bottom: 1px solid var(--line); }
+.saved-map .wrow-text { margin-left: 0; }
 #wpt-list { margin-top: 8px; }
 
 /* ---------------------------------------------------------------- the panels: cards over the chart */

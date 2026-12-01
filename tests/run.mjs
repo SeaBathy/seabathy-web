@@ -1782,6 +1782,74 @@ await step('Maps: satellite overlay with its opacity, a basemap change, and a ba
   return 'satellite at 35%; basemap changed to OpenStreetMap and back, charts and satellite put back each time';
 });
 
+await step('Your own map links are kept: listed, used again from the list and from Layers, renamed, kept over a reload, deleted', async () => {
+  const before = await page.evaluate(() => window.seabathy.basemap.state.basemap);
+  const until = (what, fn, arg = null, timeout = 15000) =>
+    page.waitForFunction(fn, arg, { timeout }).catch(async () => {
+      const now = await page.evaluate(() => ({ basemap: window.seabathy?.basemap?.state?.basemap, inUse: window.seabathy?.basemap?.savedInUse?.()?.name, saved: window.seabathy?.basemap?.state?.savedMaps?.map((m) => m.name) })).catch(() => null);
+      throw new Error(`waited for ${what}; the app had ${JSON.stringify(now)}`);
+    });
+  const emptyList = () => page.evaluate(async () => {
+    const b = window.seabathy.basemap;
+    for (const m of [...b.state.savedMaps]) await b.deleteSaved(m.url);
+  });
+  try {
+    await emptyList();
+    await openMenu(page, 'menu-maps');
+    for (const [name, place] of [['First test map', 'xyz'], ['Second test map', 'other-map']]) {
+      await page.fill('#custom-name', name);
+      await page.fill('#custom-url', `${DATA}${place}/{z}/{x}/{y}.png`);
+      await page.fill('#custom-credit', `${name} credit`);
+      await page.click('#custom-save');
+      await until(`"${name}" to be saved and in use`, (n) => window.seabathy.basemap.savedInUse()?.name === n && [...document.querySelectorAll('#saved-maps .wrow-name')].some((e) => e.textContent === n) && !document.querySelector('#custom-url').value, name);
+    }
+    await until('the panel to list both saved maps', () => document.querySelectorAll('#saved-maps .saved-map').length === 2);
+    const listed = await page.locator('#saved-maps .wrow-name').allInnerTexts();
+    expect(listed.join('|') === 'Second test map|First test map', `the saved maps are listed as: ${listed.join(', ')}`);
+    expect(await page.locator('#custom-url').inputValue() === '' && await page.locator('#custom-name').inputValue() === '', 'the boxes were not emptied for the next map');
+    expect(/in use/i.test(await page.locator('#saved-use-0').innerText()), 'the map in use is not marked');
+    // The first one again, from the list, with its own credit.
+    await page.click('#saved-use-1');
+    await until('"First test map" in use from the list', () => window.seabathy.basemap.savedInUse()?.name === 'First test map' && window.seabathy.map.getSource('base')?.tiles?.[0]?.startsWith('sb://b/custom/') && /in use/i.test(document.querySelector('#saved-use-1')?.textContent || ''), null, 30000);
+    await until("the first map's credit on the chart", () => document.querySelector('#credits').textContent.includes('First test map credit'));
+    // The same link saved again changes its name; no second entry.
+    await page.fill('#custom-name', 'Renamed map');
+    await page.fill('#custom-url', `${DATA}xyz/{z}/{x}/{y}.png`);
+    await page.click('#custom-save');
+    await until('the first map renamed', () => window.seabathy.basemap.savedInUse()?.name === 'Renamed map' && document.querySelector('#saved-maps .wrow-name')?.textContent === 'Renamed map');
+    const count = await page.evaluate(() => window.seabathy.basemap.state.savedMaps.length);
+    expect(count === 2, `saving the same link again made ${count} saved maps`);
+    // In the Layers panel's Basemap choice: both saved maps, the one in use chosen; picking the other uses it.
+    await openLayers(page);
+    const options = await page.locator('#drawer-basemap option').allInnerTexts();
+    expect(options.includes('Renamed map') && options.includes('Second test map') && !options.includes('Your own link'), `the Basemap choice lists: ${options.join(', ')}`);
+    expect(await page.locator('#drawer-basemap').evaluate((s) => s.options[s.selectedIndex].text) === 'Renamed map', 'the Basemap choice does not show the saved map in use');
+    await page.selectOption('#drawer-basemap', { label: 'Second test map' });
+    await until('"Second test map" in use from Layers', () => window.seabathy.basemap.savedInUse()?.name === 'Second test map', null, 30000);
+    await closeSheet(page);
+    // Kept over a reload.
+    await page.reload({ waitUntil: 'load', timeout: LOAD });
+    await until('the app to start again', () => Boolean(window.seabathy?.basemap?.state?.savedMaps), null, LOAD);
+    await until('the saved maps after a reload', () => window.seabathy.basemap.state.savedMaps.map((m) => m.name).join('|') === 'Renamed map|Second test map' && window.seabathy.basemap.savedInUse()?.name === 'Second test map', null, 30000);
+    // Deleting the one in use puts the dark map back; deleting the other empties the list.
+    await openMenu(page, 'menu-maps');
+    await page.click('#saved-delete-1');
+    await page.click('#confirm-yes');
+    await until('the dark map after deleting the map in use', () => window.seabathy.basemap.state.basemap === 'dark' && window.seabathy.basemap.state.savedMaps.length === 1 && document.querySelectorAll('#saved-maps .saved-map').length === 1 && !document.querySelector('.overlay'), null, 30000);
+    await page.click('#saved-delete-0');
+    await page.click('#confirm-yes');
+    await until('an empty list', () => !window.seabathy.basemap.state.savedMaps.length && !document.querySelector('#saved-maps'));
+    return 'two maps saved, used again from the list and from Layers, one renamed, both kept over a reload, then deleted';
+  } finally {
+    // Whatever happened, the next steps start as before: no card open, no saved maps, the same basemap.
+    await page.evaluate(() => document.querySelectorAll('.overlay').forEach((o) => o.remove())).catch(() => {});
+    await emptyList().catch(() => {});
+    await page.evaluate((id) => window.seabathy.basemap.setBasemap(id), before).catch(() => {});
+    await page.waitForFunction((id) => window.seabathy.basemap.state.basemap === id && window.seabathy.map.isStyleLoaded(), before, { timeout: 30000 }).catch(() => {});
+    await closeSheet(page).catch(() => {});
+  }
+});
+
 await step(stores ? 'Reload: charts, their colours, the waypoint and the saved area are all still there' : 'Reload: the waypoint, the web chart, the saved area and the settings are still there', async () => {
   await only(page, 'all');
   await page.evaluate(() => Promise.all(window.seabathy.charts.list().map((c) => window.seabathy.charts.restyle(c))));

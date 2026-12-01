@@ -42,6 +42,8 @@ export const state = {
   basemap: 'dark',
   customUrl: '',
   customCredit: '',
+  /** The person's own map links, newest first: { name, url, credit }. */
+  savedMaps: [],
   satOn: false,
   satId: 'eox_s2cloudless',
   satOpacity: 0.6
@@ -208,6 +210,59 @@ export async function setCustom(url, credit) {
   }
 }
 
+/** A name for a map link nobody named: its server's name. */
+export function defaultName(url) {
+  try {
+    return new URL(url.replace(/[{}]/g, '')).hostname.replace(/^www\./, '') || 'My map';
+  } catch {
+    return 'My map';
+  }
+}
+
+/** Only well-formed entries, at most one per link. */
+function cleanSaved(list) {
+  const seen = new Set();
+  const out = [];
+  for (const m of Array.isArray(list) ? list : []) {
+    const url = typeof m?.url === 'string' ? m.url.trim() : '';
+    if (!url || linkError(url) || seen.has(url)) continue;
+    seen.add(url);
+    out.push({ name: String(m.name || '').trim().slice(0, 60) || defaultName(url), url, credit: String(m.credit || '').trim().slice(0, 160) });
+  }
+  return out;
+}
+
+async function keepSaved(list) {
+  state.savedMaps = cleanSaved(list);
+  await db.setting.set('savedMaps', state.savedMaps);
+}
+
+/** Keeps a map link in the list (the same link again replaces its name and credit) and makes it the basemap. */
+export async function saveAndUse(name, url, credit) {
+  const link = url.trim();
+  const entry = { name: name.trim() || defaultName(link), url: link, credit: credit.trim() };
+  await keepSaved([entry, ...state.savedMaps.filter((m) => m.url !== link)]);
+  await setCustom(entry.url, entry.credit);
+  await setBasemap('custom');
+}
+
+/** Makes a saved map the basemap. */
+export async function useSaved(url) {
+  const m = state.savedMaps.find((s) => s.url === url);
+  if (!m) return;
+  await setCustom(m.url, m.credit);
+  await setBasemap('custom');
+}
+
+/** Takes a map out of the list; if it is the basemap now, the dark map takes its place. */
+export async function deleteSaved(url) {
+  await keepSaved(state.savedMaps.filter((m) => m.url !== url));
+  if (state.customUrl === url) await setCustom('', '');
+}
+
+/** The saved map now shown as the basemap, or null. */
+export const savedInUse = () => (state.basemap === 'custom' ? state.savedMaps.find((m) => m.url === state.customUrl) || null : null);
+
 export async function setSatellite(change) {
   Object.assign(state, change);
   await db.setting.set('satellite', { on: state.satOn, id: state.satId, opacity: state.satOpacity });
@@ -224,7 +279,7 @@ function baseCredit() {
   const chosen = basemapById(state.basemap);
   if (chosen.id !== 'custom') return chosen.credit || null;
   // A map the person added: the credit is the one they typed for it.
-  return state.customCredit || 'Custom online tiles';
+  return state.customCredit || savedInUse()?.name || 'Custom online tiles';
 }
 
 /** Every credit now due, one per map or depth layer shown. */
@@ -241,6 +296,10 @@ export async function start(theMap, theHooks) {
   state.basemap = await db.setting.get('basemap', 'dark');
   state.customUrl = await db.setting.get('customUrl', '');
   state.customCredit = await db.setting.get('customCredit', '');
+  const saved = await db.setting.get('savedMaps', null);
+  // Before the list existed there was one link: it becomes the first saved map.
+  if (saved === null) await keepSaved(state.customUrl ? [{ name: defaultName(state.customUrl), url: state.customUrl, credit: state.customCredit }] : []);
+  else state.savedMaps = cleanSaved(saved);
   const sat = await db.setting.get('satellite', null);
   if (sat) Object.assign(state, { satOn: Boolean(sat.on), satId: satelliteById(sat.id).id, satOpacity: Number(sat.opacity) || 0.6 });
   if (state.basemap === 'custom' && !state.customUrl) state.basemap = 'dark';

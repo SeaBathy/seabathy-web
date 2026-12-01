@@ -149,13 +149,20 @@ function satelliteCard() {
 export function openMenu() {
   openDrawer((body, foot) => {
     const layers = [...charts.list()].reverse();
+    const s = basemap.state;
+    const own = basemap.savedInUse();
     const pick = el('select', {
       class: 'spinner', id: 'drawer-basemap', 'aria-label': 'Basemap',
       onchange: async () => {
-        await basemap.setBasemap(pick.value);
+        if (pick.value.startsWith('saved:')) await basemap.useSaved(s.savedMaps[Number(pick.value.slice(6))]?.url);
+        else await basemap.setBasemap(pick.value);
         refreshDrawer();
       }
-    }, basemap.BASEMAPS.filter((b) => b.id !== 'custom' || basemap.state.customUrl).map((b) => el('option', { value: b.id, text: b.label, selected: basemap.state.basemap === b.id })));
+    },
+    basemap.BASEMAPS.filter((b) => b.id !== 'custom').map((b) => el('option', { value: b.id, text: b.label, selected: s.basemap === b.id })),
+    // A link in use that isn't in the list (it was deleted elsewhere) still shows as chosen.
+    s.basemap === 'custom' && !own ? el('option', { value: 'custom', text: 'Your own link', selected: true }) : null,
+    s.savedMaps.map((m, i) => el('option', { value: `saved:${i}`, text: m.name, selected: own?.url === m.url })));
     add(body,
       row('Settings', null, openSettings, { id: 'menu-settings', chevron: true }),
       el('div', { class: 'drawer-label', text: 'Map layers' }),
@@ -517,35 +524,53 @@ function openChart(chart) {
 function openMaps() {
   openSheet('Online map layers', (body) => {
     const s = basemap.state;
-    const link = el('input', { type: 'url', id: 'custom-url', placeholder: 'https://…/{z}/{x}/{y}.png', value: s.customUrl, autocomplete: 'off', autocapitalize: 'off', spellcheck: false });
-    const credit = el('input', { type: 'text', id: 'custom-credit', placeholder: "The map provider's credit line", value: s.customCredit, maxLength: 160 });
+    const name = el('input', { type: 'text', id: 'custom-name', placeholder: 'For example: Fishing chart', maxLength: 60, autocomplete: 'off' });
+    const link = el('input', { type: 'url', id: 'custom-url', placeholder: 'https://…/{z}/{x}/{y}.png', autocomplete: 'off', autocapitalize: 'off', spellcheck: false });
+    const credit = el('input', { type: 'text', id: 'custom-credit', placeholder: "The map provider's credit line", maxLength: 160 });
+    const inUse = basemap.savedInUse();
+    const savedRows = s.savedMaps.map((m, i) => {
+      const using = inUse?.url === m.url;
+      return el('div', { class: 'wrow saved-map' },
+        el('span', { class: 'wrow-text' },
+          el('span', { class: 'wrow-name', text: m.name }),
+          el('span', { class: 'wrow-pos', text: m.url })),
+        mini(using ? 'In use' : 'Use', async () => {
+          if (using) return;
+          await basemap.useSaved(m.url);
+          refreshSheet();
+        }, { accent: !using, cls: 'saved-use', id: `saved-use-${i}`, title: `Use ${m.name} as the basemap` }),
+        mini('Delete', async () => {
+          const what = using ? 'It is the basemap now: the dark map takes its place. Areas of it saved for offline use stay in Offline maps until you delete them there.'
+            : 'You can add it again from its link. Areas of it saved for offline use stay in Offline maps until you delete them there.';
+          if (!(await confirmCard(`Delete ${m.name}?`, what, 'Delete', { danger: true }))) return;
+          await basemap.deleteSaved(m.url);
+          refreshSheet();
+        }, { danger: true, cls: 'saved-delete', id: `saved-delete-${i}`, title: `Delete ${m.name}` }));
+    });
     const picture = el('select', { id: 'sat-picture', onchange: () => basemap.setSatellite({ satId: picture.value }).then(refreshSheet) },
       basemap.SATELLITES.map((p) => el('option', { value: p.id, text: p.label, selected: p.id === s.satId })));
     add(body, 
       heading('BASEMAP'),
-      basemap.BASEMAPS.map((b) => row(b.label, b.detail, async () => {
-        if (b.id === 'custom' && !s.customUrl) {
-          toast('Enter your tile link below first.');
-          return;
-        }
+      basemap.BASEMAPS.filter((b) => b.id !== 'custom').map((b) => row(b.label, b.detail, async () => {
         await basemap.setBasemap(b.id);
         refreshSheet();
       }, { chosen: s.basemap === b.id, id: `basemap-${b.id}` })),
-      heading('YOUR OWN TILE LINK'),
+      savedRows.length ? [heading('YOUR SAVED MAPS'), el('div', { class: 'saved-maps', id: 'saved-maps' }, savedRows)] : null,
+      heading('ADD YOUR OWN TILE LINK'),
+      field('Name', name),
       field('Tile link', link),
       field('Credit shown on the map', credit),
       el('div', { class: 'actions' },
-        s.customUrl ? button('Remove', async () => { await basemap.setCustom('', ''); refreshSheet(); }) : null,
-        button('Use this map', async () => {
+        button('Save and use', async () => {
           const problem = basemap.linkError(link.value);
           if (problem) {
             toast(problem);
             return;
           }
-          await basemap.setCustom(link.value, credit.value);
-          await basemap.setBasemap('custom');
+          await basemap.saveAndUse(name.value, link.value, credit.value);
           refreshSheet();
         }, { primary: true, id: 'custom-save' })),
+      note('Saved maps stay in the list, here and under Basemap in Layers, until you delete them. Saving the same link again changes its name and credit.'),
       note("Map services belong to their owners and have their own terms, which often limit how a map may be used. Add only a map whose terms allow it, and type the credit its owner asks for."),
       heading('SATELLITE PICTURE'),
       toggle('Show the satellite picture', 'Over the charts, so reef, sand and channels show through', s.satOn, (on) => basemap.setSatellite({ satOn: on }).then(refreshSheet), 'sat-on'),
