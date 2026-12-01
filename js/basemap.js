@@ -29,7 +29,7 @@ export const BASEMAPS = [
 
 export const SATELLITES = [
   {
-    id: 'eox_s2cloudless', label: 'Sentinel-2 satellite', detail: 'Cloud-free picture of the world, 10 m detail. Can be saved offline',
+    id: 'eox_s2cloudless', label: 'Sentinel-2 satellite', detail: 'Cloud-free picture of the world, 10 m detail',
     url: 'https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2024_3857/default/g/{z}/{y}/{x}.jpg',
     credit: 'EOxCloudless https://cloudless.eox.at by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2024)',
     maxZoom: 15, canSave: true
@@ -60,6 +60,23 @@ let watchdog = 0;
 export const basemapById = (id) => BASEMAPS.find((b) => b.id === id) || BASEMAPS[0];
 export const satelliteById = (id) => SATELLITES.find((s) => s.id === id) || SATELLITES[0];
 export const satelliteSource = (id) => `sat:${id}`;
+
+/**
+ * Map servers whose rules forbid saving areas for offline use, and block apps that do:
+ * OpenStreetMap's own tile server and OpenTopoMap's volunteer server (as in the Android app).
+ */
+const NO_OFFLINE_HOSTS = ['tile.openstreetmap.org', 'opentopomap.org'];
+
+/** True when the map at [urlTemplate] must not be saved for offline use. */
+export function noOffline(urlTemplate) {
+  let host;
+  try {
+    host = new URL(String(urlTemplate).replace(/[{}]/g, '')).hostname.toLowerCase();
+  } catch {
+    return false;
+  }
+  return NO_OFFLINE_HOSTS.some((h) => host === h || host.endsWith(`.${h}`));
+}
 
 /** Why a tile link won't work, or null when it will. */
 export function linkError(urlTemplate) {

@@ -5,7 +5,7 @@ import { setting } from './db.js';
 import * as updates from './updates.js';
 import { add, button, card, closeSheet, confirmCard, el, openSheet, refreshSheet, topSheet, heading, note, row, toast, toggle } from './ui.js';
 
-export const VERSION = '0.4.5';
+export const VERSION = '0.4.6';
 /** Raise when the wording changes in a way people should agree to again. */
 const TERMS_VERSION = 1;
 const TERMS_URL = 'https://seabathy.com/terms';
@@ -139,7 +139,7 @@ function openLicences() {
     add(body,
       note('SeaBathy is free software: you may use it, share it and change it under the GNU General Public License, version 3. It comes with no warranty.'),
       LICENCES.map(([title, detail, file]) => row(title, detail, () => openLicence(title, file))),
-      note('Maps and depths are not part of the app: they come from their own servers, and their makers are credited under Credits in About.'));
+      note('Online maps and depths come from their own servers, and their makers are credited under Credits in About. The app itself carries a few small data files (marine park zones, reef and island names, boat ramps, buoys and beacons), credited there too.'));
   });
 }
 
@@ -205,7 +205,7 @@ export function openAbout() {
       note('SeaBathy shows them all resampled to the screen and coloured; outside Australia it puts the high-detail depths over the worldwide ones in one layer, and a bigger area comes as a coarser grid. Their makers do not endorse SeaBathy.'),
       note('Marine park zones, from each authority\'s own zoning (all CC BY): Australian Marine Parks, DCCEEW; Great Barrier Reef Marine Park Authority; Queensland Government; NSW Department of Primary Industries (Fisheries); SA Department for Environment and Water; WA Department of Primary Industries and Regional Development; and CAPAD 2024, DCCEEW. A guide only: the official zoning map and rules for each park are the law.'),
       note('Reef and island names: Composite Gazetteer of Australia, Geoscience Australia and the states and territories (CC BY 4.0); Great Barrier Reef Features, Great Barrier Reef Marine Park Authority (CC BY 4.0). Boat ramps: © OpenStreetMap contributors (ODbL).'),
-      note('Buoys, beacons, pipelines and cables (a beta layer, not for navigation): Transport for NSW, WA Department of Transport, Victorian and Queensland Governments, AMSA, NOPTA, Geoscience Australia, ACMA, and © OpenStreetMap contributors.'),
+      note('Buoys and beacons (a beta layer, not for navigation): Transport for NSW (CC BY), WA Department of Transport (CC BY 3.0 AU), Victorian Government (CC BY 4.0), Queensland Government (CC BY 4.0), AMSA (CC BY 4.0), and © OpenStreetMap contributors (ODbL), simplified by SeaBathy. Licences: creativecommons.org/licenses/by/4.0, creativecommons.org/licenses/by/3.0/au, opendatacommons.org/licenses/odbl.'),
       note('Basemaps: OpenFreeMap © OpenMapTiles, data © OpenStreetMap contributors (ODbL). OpenTopoMap: map data © OpenStreetMap contributors, SRTM; map style © OpenTopoMap (CC-BY-SA). USGS The National Map.'),
       note('Satellite: EOxCloudless https://cloudless.eox.at by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2024), CC BY-NC-SA 4.0, for non-commercial use. Daily true colour: NASA Global Imagery Browse Services (GIBS), part of NASA\'s ESDIS.'),
       note('Built with MapLibre GL JS and PMTiles (BSD 3-Clause), three.js, geotiff.js and proj4js (MIT), and Open Sans (SIL Open Font Licence). SeaBathy itself is under the GNU GPL version 3.'),

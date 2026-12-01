@@ -594,8 +594,9 @@ function savable() {
       fetchTile: (z, x, y, signal) => basemap.fetchSatellite(sat, z, x, y, signal)
     });
   }
-  // The person's own map link, when it is the basemap: theirs to save, on their own say-so.
-  if (basemap.state.basemap === 'custom' && basemap.state.customUrl) {
+  // The person's own map link, when it is the basemap: theirs to save, on their own say-so,
+  // unless its server forbids saving offline (OpenStreetMap's and OpenTopoMap's do).
+  if (basemap.state.basemap === 'custom' && basemap.state.customUrl && !basemap.noOffline(basemap.state.customUrl)) {
     out.push({
       source: basemap.customSource(), label: 'Your own map', own: true, minZoom: 0, maxZoom: 19,
       fetchTile: (z, x, y, signal) => basemap.fetchCustom(z, x, y, signal)
@@ -694,7 +695,7 @@ function openOffline() {
         refreshSheet();
       }, { value: 'Delete', danger: true }))]
       : [];
-    const cannot = note("The built-in street maps can't be saved: the people who run them don't allow it. Your own map link can be, and so can the satellite picture.");
+    const cannot = note("The built-in street maps can't be saved: the people who run them don't allow it, and the same goes for a link of your own to OpenStreetMap's or OpenTopoMap's servers. Your own map link can be saved if its terms allow it, and so can small areas of the satellite picture.");
     if (!choices.length) {
       add(body,
         note('Charts and surveys you load from the Files app already work with no signal.'),

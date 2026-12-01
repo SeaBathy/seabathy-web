@@ -337,7 +337,7 @@ export function openPanel() {
         apply();
       }, 'places-ramps'),
       heading('BUOYS AND BEACONS (BETA)'),
-      toggle('Buoys, beacons, pipelines and cables', 'Off again at every start. Not for navigation: positions may be old or wrong', marks.visible(), async (on) => {
+      toggle('Buoys and beacons', 'Off again at every start. Not for navigation: positions may be old or wrong', marks.visible(), async (on) => {
         await marks.setVisible(on);
         refreshSheet();
       }, 'places-marks'),

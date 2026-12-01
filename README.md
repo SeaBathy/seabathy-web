@@ -1,7 +1,7 @@
 # SeaBathy web app
 
 ![Licence: GPL-3.0](https://img.shields.io/badge/licence-GPL--3.0-blue)
-![Version 0.4.5](https://img.shields.io/badge/version-0.4.5-informational)
+![Version 0.4.6](https://img.shields.io/badge/version-0.4.6-informational)
 ![Works offline](https://img.shields.io/badge/works-offline-success)
 ![iPhone, Android and computer](https://img.shields.io/badge/runs%20on-iPhone%20%C2%B7%20Android%20%C2%B7%20computer-lightgrey)
 
@@ -171,7 +171,7 @@ Where the area takes in land, 3D opens on the water alone; the Depth tab brings 
 - **Reef and island names:** about 9,600 reefs, islands, shoals, banks and rocks, with the
   numbers of unnamed reefs when you zoom in.
 - **Boat ramps:** about 2,700, from OpenStreetMap.
-- **Buoys, beacons, pipelines and cables (beta):** off again at every start, with a warning each
+- **Buoys and beacons (beta):** off again at every start, with a warning each
   time it is switched on. Positions may be old or wrong: not for navigation.
 
 The zones are a guide only. They come from government data that can lag behind changes: the
@@ -427,8 +427,10 @@ number.
   [`vendor/licenses`](vendor/licenses). Depth labels use Open Sans
   ([licence](glyphs/LICENSE.txt)). All of these can be read inside the app: Settings → About →
   **Licences**.
-- **Maps and data** are not part of the app. Each comes from its own server, and its credit is
-  shown on the chart while it is shown; a tap on the credit line shows every credit in full.
+- **Online maps and depths** come from their own servers, and each credit is shown on the chart
+  while it is shown; a tap on the credit line shows every credit in full. The app also carries a
+  few small data files in `data/` (zones, names, boat ramps, buoys and beacons): see
+  [data/LICENSE.md](data/LICENSE.md).
 
 | Map or data | Credit | Terms |
 |---|---|---|

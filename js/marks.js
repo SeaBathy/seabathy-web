@@ -1,4 +1,4 @@
-// Buoys, beacons, lights, pipelines, submarine cables and mooring areas round Australia, from
+// Buoys, beacons, lights and mooring areas round Australia, from
 // free government data and OpenStreetMap: the Android app's beta layer, with its own data
 // (assets/navmarks) and drawn the same way. Off at every start, and each time it is switched on
 // the person is told it is not for navigation: positions can be old or wrong and many marks are
@@ -8,12 +8,12 @@ import { TOP } from './basemap.js';
 import { copyOf, letGo } from './datafile.js';
 import { card, toast } from './ui.js';
 
-export const CREDIT = 'Nav marks: Transport for NSW, WA DoT, Vic Gov, Qld Gov, AMSA, NOPTA, Geoscience Australia, ACMA, © OpenStreetMap';
+export const CREDIT = 'Nav marks: Transport for NSW, WA DoT, Vic Gov, Qld Gov, AMSA, © OpenStreetMap contributors';
 const NOT_FOR_NAVIGATION = 'Positions may be old or wrong, and many marks are missing.';
-const LAYERS = ['sb-over-marks-area-fill', 'sb-over-marks-area-line', 'sb-over-marks-pipelines', 'sb-over-marks-cables', 'sb-over-marks'];
+const LAYERS = ['sb-over-marks-area-fill', 'sb-over-marks-area-line', 'sb-over-marks'];
 const SOURCES = ['sb-navlines', 'sb-navmarks'];
 const TAP_PX = 24;
-const KINDS = { pipeline: 'Pipeline', cable: 'Submarine cable', area_anchorage: 'Anchorage', area_mooring: 'Mooring area', area_marina: 'Marina', area_channel: 'Shipping channel' };
+const KINDS = { area_anchorage: 'Anchorage', area_mooring: 'Mooring area', area_marina: 'Marina', area_channel: 'Shipping channel' };
 
 // ---------------------------------------------------------------- the icons
 //
@@ -170,27 +170,6 @@ function icon(key) {
   return c.getImageData(0, 0, canvas.width, canvas.height);
 }
 
-/** A short red wave, repeated along submarine cables. */
-function cableWave() {
-  const w = 16;
-  const h = 7;
-  const canvas = document.createElement('canvas');
-  canvas.width = w * S;
-  canvas.height = h * S;
-  const c = canvas.getContext('2d');
-  c.scale(S, S);
-  c.strokeStyle = '#DC2626';
-  c.lineWidth = 1.4;
-  c.beginPath();
-  for (let i = 0; i <= w; i++) {
-    const y = h / 2 + Math.sin((i / w) * Math.PI * 2) * 2.2;
-    if (i === 0) c.moveTo(0, y);
-    else c.lineTo(i, y);
-  }
-  c.stroke();
-  return c.getImageData(0, 0, canvas.width, canvas.height);
-}
-
 // ---------------------------------------------------------------- the layer
 
 let map = null;
@@ -221,7 +200,6 @@ export async function install() {
   for (const id of SOURCES) if (map.getSource(id)) map.removeSource(id);
   if (!data) return;
   for (const key of KEYS) if (!map.hasImage(`sb-mark-${key}`)) map.addImage(`sb-mark-${key}`, icon(key), { pixelRatio: 2 });
-  if (!map.hasImage('sb-cable')) map.addImage('sb-cable', cableWave(), { pixelRatio: 2 });
   map.addSource('sb-navlines', { type: 'geojson', data: data.lines });
   map.addSource('sb-navmarks', { type: 'geojson', data: data.marks });
   const kind = ['get', 'kind'];
@@ -229,11 +207,6 @@ export async function install() {
   const areaColour = ['match', kind, 'area_channel', '#64748B', 'area_mooring', '#0EA5E9', 'area_marina', '#0EA5E9', '#7C3AED'];
   map.addLayer({ id: 'sb-over-marks-area-fill', type: 'fill', source: 'sb-navlines', filter: areas, paint: { 'fill-color': areaColour, 'fill-opacity': 0.12 } }, TOP);
   map.addLayer({ id: 'sb-over-marks-area-line', type: 'line', source: 'sb-navlines', filter: areas, paint: { 'line-color': areaColour, 'line-width': 1.5, 'line-dasharray': [3, 2] } }, TOP);
-  map.addLayer({
-    id: 'sb-over-marks-pipelines', type: 'line', source: 'sb-navlines', filter: ['==', kind, 'pipeline'], layout: { 'line-cap': 'round' },
-    paint: { 'line-color': '#111111', 'line-width': ['interpolate', ['linear'], ['zoom'], 5, 1.5, 12, 3], 'line-dasharray': [0.1, 2] }
-  }, TOP);
-  map.addLayer({ id: 'sb-over-marks-cables', type: 'line', source: 'sb-navlines', filter: ['==', kind, 'cable'], paint: { 'line-pattern': 'sb-cable', 'line-width': 7 } }, TOP);
   map.addLayer({
     id: 'sb-over-marks', type: 'symbol', source: 'sb-navmarks',
     layout: {
@@ -243,12 +216,11 @@ export async function install() {
   }, TOP);
 }
 
-/** What was tapped: a mark, a pipeline or cable, or an area; null if none. */
+/** What was tapped: a mark or an area; null if none. */
 export function describeAt(point) {
   if (!on || !map.getLayer('sb-over-marks')) return null;
   const box = [[point.x - TAP_PX, point.y - TAP_PX], [point.x + TAP_PX, point.y + TAP_PX]];
   const feature = map.queryRenderedFeatures(box, { layers: ['sb-over-marks'] })[0]
-    || map.queryRenderedFeatures(box, { layers: ['sb-over-marks-pipelines', 'sb-over-marks-cables'] })[0]
     || map.queryRenderedFeatures([point.x, point.y], { layers: ['sb-over-marks-area-fill'] })[0];
   if (!feature) return null;
   const text = (key) => {
