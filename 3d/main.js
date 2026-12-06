@@ -28,6 +28,15 @@ const bridge = window.SeaBathy3D || (window.parent !== window && window.parent.S
   resetSafety() {}
 };
 
+// The web app's own modules, when this page runs in its frame (window.seabathy in js/app.js).
+const app = (() => {
+  try {
+    return window.parent !== window ? window.parent.seabathy || null : null;
+  } catch (e) {
+    return null;
+  }
+})();
+
 // With the GPU out of memory, or 3D blocked after a GPU failure, the view
 // can't start at all. Say so, so the app can act, rather than sit blank.
 function webglAvailable() {
@@ -135,6 +144,16 @@ function formatDdm(lat, lng) {
   return `${part(lat, 'N', 'S')} ${part(lng, 'E', 'W')}`;
 }
 
+// A position written as the app writes them everywhere (its Position format setting);
+// degrees and decimal minutes without the app.
+function positionText(lat, lng) {
+  try {
+    if (bridge.position) return bridge.position(lat, lng);
+    if (app?.units?.positionText) return app.units.positionText(lat, lng);
+  } catch (e) { /* fall through */ }
+  return formatDdm(lat, lng);
+}
+
 // ------------------------------------------------------------------ terrain
 
 let loweredSaid = false;
@@ -156,7 +175,7 @@ const terrain = new Terrain3D($('view'), {
     lastTap = { lat: ll.lat, lng: ll.lng, depth: hit.depth };
     $('readout').innerHTML = `<span><b>${depthText(hit.depth)}</b>` +
       (slope === null ? '' : ` · slope ${slope.toFixed(slope < 10 ? 1 : 0)}°`) +
-      `<br>${formatDdm(ll.lat, ll.lng)}</span>` +
+      `<br>${positionText(ll.lat, ll.lng)}</span>` +
       '<button id="readout-close" aria-label="Clear the depth and its mark on the seabed">Clear</button>';
     $('readout').hidden = false;
     // A ball on the seabed shows where that depth is.
@@ -430,12 +449,12 @@ function renderMapList() {
 }
 
 /**
- * The credits on screen, as their providers ask: the depths' own, then the chosen map's (the
- * app names a custom link's server).
+ * The credits on screen, as their providers ask: the chosen map's first (the app names a custom
+ * link's server), then the depths' own. A tap on them shows them all when they are cut short.
  */
 function showCredit() {
   const d = currentDrape();
-  const text = [model?.credit, d ? d.attribution || d.label : ''].filter(Boolean).join(' • ');
+  const text = [d ? d.attribution || d.label : '', model?.credit].filter(Boolean).join(' • ');
   $('map-credit').textContent = text;
   $('map-credit').hidden = !text;
 }
@@ -871,6 +890,12 @@ $('profile-close').addEventListener('click', () => { $('profile').hidden = true;
 // ------------------------------------------------------------------ chrome
 
 $('btn-close').addEventListener('click', () => bridge.close());
+$('map-credit').addEventListener('click', () => $('map-credit').classList.toggle('open'));
+// Man overboard from the 3D view: the app closes it and shows the alert on the chart.
+if (bridge.mob || app?.tools?.manOverboard) {
+  $('btn-mob').hidden = false;
+  $('btn-mob').addEventListener('click', () => (bridge.mob ? bridge.mob() : app.tools.manOverboard()));
+}
 document.querySelectorAll('[data-cam]').forEach((b) => b.addEventListener('click', () => terrain.cameraPreset(b.dataset.cam)));
 document.querySelectorAll('[data-face]').forEach((b) => b.addEventListener('click', () => terrain.face(Number(b.dataset.face))));
 $('auto-rotate').addEventListener('change', (e) => terrain.setAutoRotate(e.target.checked));

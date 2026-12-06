@@ -243,7 +243,7 @@ function openBoat() {
       note("Depths are shown this way at the crosshair and in 3D. A layer's colour range is always set in metres. Distances are in nautical miles and bearings are true."),
       heading('SHALLOW WATER'),
       row('Mark shallow water in red', shallow > 0 ? `Shallower than ${Number((shallow * units.depthUnit().perMetre).toFixed(1))} ${units.depthUnit().label}` : 'Off', pickShallow, { id: 'boat-shallow' }),
-      note('Red stripes are drawn over water shallower than this, on your depth layers and in 3D. A guide only: the depths come from surveys and take no account of the tide.'),
+      note('Red stripes are drawn over water shallower than this, on your depth layers and in 3D. Ground above mean sea level, including banks and flats that dry at low tide, is left clear even where the map underneath shows sea. A guide only: the depths come from surveys and take no account of the tide.'),
       heading('ROUTES'),
       row('Saved routes', routes.list().length ? `${plural(routes.list().length, 'route')}: load, rename, export` : 'Load, rename, export', routes.openLibrary, { id: 'menu-routes' }),
       note('Plan a route with the route tool on the top bar. The cruise speed for its times is set on the route card.'));
@@ -298,7 +298,14 @@ async function restoreFrom(file) {
     actions: [{ id: 'no', label: 'Cancel' }, { id: 'marks', label: 'Marks only', domId: 'restore-marks' }, { id: 'all', label: 'With settings', primary: true, domId: 'restore-all' }]
   });
   if (answer !== 'marks' && answer !== 'all') return;
-  const done = await backup.restore(found, { withSettings: answer === 'all' });
+  let done;
+  try {
+    done = await backup.restore(found, { withSettings: answer === 'all' });
+  } catch (error) {
+    toast(`The backup couldn't be fully restored${error?.message ? `: ${error.message}` : ''}. Anything already added is kept.`, 8000);
+    refreshSheet();
+    return;
+  }
   toast(`Added ${plural(done.waypoints, 'waypoint')} and ${plural(done.routes, 'route')}${done.already ? `; ${done.already} already here` : ''}.`, 6000);
   // The settings are read when the app starts.
   if (done.settings) setTimeout(() => location.reload(), 1500);
@@ -396,7 +403,7 @@ function openDepths() {
 }
 
 const RANGES = [
-  ['Reef and shallows: 1 to 15 m', 1, 15],
+  ['Reef and shallows: 0 to 15 m', 0, 15],
   ['Inshore detail: 10 to 30 m', 10, 30],
   ['Coastal: 6 to 100 m', 6, 100],
   ['Offshore: 20 to 500 m', 20, 500]
@@ -429,6 +436,7 @@ function openChart(chart) {
         onchange: () => {
           chart.view = pick.value === 'picture' ? 'picture' : 'depth';
           if (chart.view === 'depth') chart.encoding = pick.value;
+          charts.openDefaultRange(chart);
           charts.restyle(chart);
           refreshSheet();
         }
@@ -483,7 +491,7 @@ function openChart(chart) {
         legend,
         bySlope ? steepNote : null,
         el('div', { class: 'pair' }, field('From depth (m)', from), field('To depth (m)', to)),
-        row("Fit to this layer's depths", chart.view === 'vector' ? 'From the part now on screen' : null, () => {
+        row("Fit to this layer's depths", chart.kind !== 'geotiff' ? 'From the part now on screen' : null, () => {
           const fit = charts.fittedRange(chart);
           if (!fit) toast('Zoom to the layer first, so its depths are on screen.');
           else setRange(-fit[0], -fit[1]);
@@ -589,8 +597,11 @@ function savable() {
   const out = [];
   const sat = basemap.satelliteById(basemap.state.satId);
   if (basemap.state.satOn && sat.canSave) {
+    // Smaller, slower saves and less zoom than the picture shows live: see SATELLITES.
+    const pace = sat.save || {};
     out.push({
-      source: basemap.satelliteSource(sat.id), label: sat.label, minZoom: 0, maxZoom: sat.maxZoom,
+      source: basemap.satelliteSource(sat.id), label: sat.label, minZoom: 0, maxZoom: pace.maxZoom ?? sat.maxZoom,
+      maxTiles: pace.maxTiles, perSecond: pace.perSecond, atOnce: pace.atOnce,
       fetchTile: (z, x, y, signal) => basemap.fetchSatellite(sat, z, x, y, signal)
     });
   }
@@ -606,7 +617,7 @@ function savable() {
     if (chart.where !== 'remote' || chart.visible === false) continue;
     out.push({
       source: charts.tileSource(chart), label: chart.name, minZoom: chart.minZoom, maxZoom: chart.maxZoom,
-      fetchTile: (z, x, y, signal) => charts.rawTile(chart, z, x, y, signal, { savedFirst: false })
+      fetchTile: (z, x, y, signal) => charts.rawTile(chart, z, x, y, signal, { savedFirst: false, strict: true })
     });
   }
   return out;
@@ -638,20 +649,31 @@ async function chooseOfflineArea(chosen) {
     mini('+', () => step(1), { id: 'offline-more', title: 'More detail: many more tiles' }));
   /** The zooms to save for one map: from a little further out than the box, in to the detail picked. */
   const range = (c, box) => [Math.max(c.minZoom, Math.min(c.maxZoom, fitZoom(box) - 2), 0), Math.min(c.maxZoom, detail)];
-  const boundsOf = (box) => [box.west, box.south, box.east, box.north];
-  const total = (box) => chosen.reduce((sum, c) => {
+  // The map gives longitudes past ±180 beyond the date line: the box is moved by whole turns so
+  // its middle is within -180..180. A box across the line keeps both sides (east may pass 180).
+  const boundsOf = (box) => {
+    const turn = 360 * Math.round((box.west + box.east) / 2 / 360);
+    return [box.west - turn, box.south, box.east - turn, box.north];
+  };
+  const countOf = (c, box) => {
     const [a, b] = range(c, box);
-    return sum + (b >= a ? offline.count(boundsOf(box), a, b) : 0);
-  }, 0);
+    return b >= a ? offline.count(boundsOf(box), a, b) : 0;
+  };
+  const total = (box) => chosen.reduce((sum, c) => sum + countOf(c, box), 0);
+  const capOf = (c) => c.maxTiles ?? offline.MAX_TILES;
+  const seconds = (box) => chosen.reduce((sum, c) => sum + countOf(c, box) / (c.perSecond ?? 20), 0);
   const box = await pickArea(map, {
     title: 'OFFLINE MAP', maxKm: 2000, confirmLabel: 'Save area', extra, onReady: (picker) => { again = picker.again; },
     describe: (drawn) => {
       const tiles = total(drawn);
-      if (tiles > offline.MAX_TILES) {
-        return { text: `${tiles.toLocaleString()} tiles is too many for one save (the most is ${offline.MAX_TILES.toLocaleString()}). Draw a smaller box, or pick less detail.`, ok: false };
+      const over = chosen.find((c) => countOf(c, drawn) > capOf(c));
+      if (over) {
+        const n = countOf(over, drawn);
+        return { text: `${n.toLocaleString()} tiles of ${over.label} is too many for one save (the most for it is ${capOf(over).toLocaleString()}). Draw a smaller box, or pick less detail.`, ok: false };
       }
       if (!tiles) return { text: 'Nothing to save at this detail.', ok: false };
-      return `${plural(tiles, 'tile')}, roughly ${files.formatBytes(tiles * 22000)}. Saved at a gentle pace: ${tiles <= 1000 ? 'under a minute' : `about ${Math.ceil(tiles / 20 / 60)} min`}.`;
+      const time = seconds(drawn);
+      return `${plural(tiles, 'tile')}, roughly ${files.formatBytes(tiles * 22000)}. Saved at a gentle pace: ${time < 60 ? 'under a minute' : `about ${Math.ceil(time / 60)} min`}.`;
     }
   });
   if (!box) return;
@@ -660,25 +682,34 @@ async function chooseOfflineArea(chosen) {
   const letSleep = await holdScreenOn();
   let done = 0;
   let failed = 0;
+  const stops = [];
+  /** The maps this run finished: they stay saved whatever happens to the next. */
+  const finished = [];
   try {
     for (const c of chosen) {
       const [minZoom, maxZoom] = range(c, box);
       if (maxZoom < minZoom) continue;
       const pack = await offline.download({
         source: c.source, label: c.label, bounds, minZoom, maxZoom, fetchTile: c.fetchTile, signal: progress.signal,
+        maxTiles: c.maxTiles, perSecond: c.perSecond, atOnce: c.atOnce,
         onProgress: (n, of, bytes) => progress.set(n / of, `${c.label}: ${n.toLocaleString()} of ${of.toLocaleString()} tiles · ${files.formatBytes(bytes)}`)
       });
+      finished.push(c.label);
       done += pack.tiles;
       failed += pack.failed;
+      if (pack.stopped) stops.push(`${c.label}: ${pack.stopped}`);
     }
     progress.close();
     await files.keep();
-    toast(failed ? `Saved ${plural(done, 'tile')}. ${plural(failed, 'tile')} couldn't be fetched: save the area again to fill them in.` : `Saved ${plural(done, 'tile')} for use with no signal.`, 6000);
+    if (stops.length) toast(`Saved ${plural(done, 'tile')}. ${stops.join(' ')}`, 9000);
+    else toast(failed ? `Saved ${plural(done, 'tile')}. ${plural(failed, 'tile')} couldn't be fetched: save the area again to fill them in.` : `Saved ${plural(done, 'tile')} for use with no signal.`, 6000);
   } catch (error) {
     progress.close();
-    if (progress.signal.aborted || files.isCancel(error)) toast('Stopped. Nothing from this save was kept.');
-    else if (files.isFull(error)) toast('The phone ran out of space. Nothing from this save was kept.', 7000);
-    else toast(error.message || "Couldn't save the area.", 7000);
+    if (finished.length) await files.keep().catch(() => {});
+    const kept = finished.length ? `${finished.join(' and ')} ${finished.length > 1 ? 'were' : 'was'} saved; the rest was not.` : 'Nothing from this save was kept.';
+    if (progress.signal.aborted || files.isCancel(error)) toast(`Stopped. ${kept}`, finished.length ? 7000 : undefined);
+    else if (files.isFull(error)) toast(`The phone ran out of space. ${kept}`, 7000);
+    else toast(`${error?.message || "Couldn't save the area."}${finished.length ? ` ${kept}` : ''}`, 7000);
   } finally {
     letSleep();
   }

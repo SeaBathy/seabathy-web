@@ -28,14 +28,18 @@ export function useServer(which, url) {
   if (which in servers) servers[which] = url;
 }
 
-/** Each source: its credit, who it is in a message, and its name at the start of one. */
+/** Each source: its credit (and the one layers were saved with before, if it changed), who it is in a message, and its name at the start of one. */
 export const SOURCES = {
   gmrt: { credit: 'Depths: GMRT, Ryan et al. 2009 (CC BY 4.0)', who: 'the GMRT depth service' },
   emodnet: { credit: 'Depths: EMODnet Bathymetry Consortium (2024), EMODnet Digital Bathymetry (DTM 2024), CC BY 4.0', who: "EMODnet's server", name: 'EMODnet' },
   noaa: { credit: 'Depths: NOAA NCEI coastal DEMs (public domain)', who: "NOAA's server", name: 'NOAA' },
   nonna: { credit: 'Contains information licensed under the Open Government Licence - Canada (CHS NONNA, not for navigation)', who: "the Canadian Hydrographic Service's server", name: 'the Canadian Hydrographic Service' },
   linz: { credit: 'Depths: Toitū Te Whenua Land Information New Zealand, Coastal LiDAR DEM, CC BY 4.0', who: "LINZ's data store", name: 'LINZ' },
-  dep: { credit: 'Depths (estimate): Digital Earth Pacific, Pacific Community (SPC), satellite-derived bathymetry, CC BY 4.0', who: "Digital Earth Pacific's data store", name: 'Digital Earth Pacific' }
+  dep: {
+    credit: 'Depths (estimate): Digital Earth Pacific, Pacific Community (SPC), satellite-derived bathymetry, CC BY 4.0; contains modified Copernicus Sentinel data 2024 (ESA)',
+    before: 'Depths (estimate): Digital Earth Pacific, Pacific Community (SPC), satellite-derived bathymetry, CC BY 4.0',
+    who: "Digital Earth Pacific's data store", name: 'Digital Earth Pacific'
+  }
 };
 
 /** NZTM 2000 (EPSG:2193), the grid LINZ's lidar is held in. */
@@ -586,7 +590,9 @@ export async function build(area, found, plan, net) {
       progress(share(0), `Asking NOAA's server${pieces.length > 1 ? ` (${pieces.length} parts)` : ''}…`);
       await inTurn(pieces, 2, async (piece) => {
         const block = await geographicBlock(net.GeoTIFF, await net.tiff(noaaExportUrl(piece.box, piece.cols, piece.rows), SOURCES.noaa.who), net.signal);
-        got += await resampleGeographic(layer, grid, block, piece.core, tick);
+        // Read and added in one step: two parts run at once, so "got += await …" would lose a count.
+        const cells = await resampleGeographic(layer, grid, block, piece.core, tick);
+        got += cells;
         done++;
         progress(share(done / pieces.length), `NOAA's depths: ${done} of ${pieces.length} parts`);
       });
@@ -599,7 +605,8 @@ export async function build(area, found, plan, net) {
       progress(share(0), "Asking the Canadian Hydrographic Service's server…");
       await inTurn(pieces, 2, async (piece) => {
         const block = await geographicBlock(net.GeoTIFF, await net.tiff(nonnaUrl(piece.box, thin ? [piece.cols, piece.rows] : null), SOURCES.nonna.who), net.signal);
-        got += await resampleGeographic(layer, grid, block, piece.core, tick);
+        const cells = await resampleGeographic(layer, grid, block, piece.core, tick);
+        got += cells;
         done++;
         progress(share(done / pieces.length), `CHS surveys: ${done} of ${pieces.length} parts`);
       });

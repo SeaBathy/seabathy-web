@@ -1,7 +1,7 @@
 # SeaBathy web app
 
 ![Licence: GPL-3.0](https://img.shields.io/badge/licence-GPL--3.0-blue)
-![Version 0.4.6](https://img.shields.io/badge/version-0.4.6-informational)
+![Version 0.4.7](https://img.shields.io/badge/version-0.4.7-informational)
 ![Works offline](https://img.shields.io/badge/works-offline-success)
 ![iPhone, Android and computer](https://img.shields.io/badge/runs%20on-iPhone%20%C2%B7%20Android%20%C2%B7%20computer-lightgrey)
 
@@ -47,7 +47,7 @@ anchor alarm).
 
 <img src="screenshots/install.jpg" alt="Add SeaBathy to your Home Screen" width="300"> <img src="screenshots/menu.jpg" alt="The Layers panel" width="300">
 
-**iPhone or iPad** (iOS 15.2 or newer):
+**iPhone or iPad** (iOS 16.4 or newer: the map library needs it):
 
 1. Open **[app.seabathy.com](https://app.seabathy.com)** in **Safari**.
 2. Tap the **Share** button (a square with an arrow pointing up). On newer iPhones it is under
@@ -94,7 +94,7 @@ There are two kinds:
 
   | Where | Depths | Detail |
   |---|---|---|
-  | Australia, all waters | The IMAS multi-resolution bathymetry composite, cut out and sent by IMAS's own map server. While IMAS's server is closed (since 25 November 2026), the same sources put together on the phone from AusSeabed: Geoscience Australia's AusBathyTopo models (250 m, and 30 m round the Great Barrier Reef, the north, Torres Strait, Bass Strait and Perth) with the AusSeabed surveys on top | 10 m on the continental shelf; a box up to about 30 km square comes at the full 10 m |
+  | Australia, all waters | The IMAS multi-resolution bathymetry composite, cut out and sent by IMAS's own map server. When IMAS's server fails or refuses, the same sources put together on the phone from AusSeabed: Geoscience Australia's AusBathyTopo models (250 m, and 30 m round the Great Barrier Reef, the north, Torres Strait, Bass Strait and Perth) with the AusSeabed surveys on top | 10 m on the continental shelf; a box up to about 30 km square comes at the full 10 m |
   | USA: all coasts, Hawaii, Puerto Rico and the US Virgin Islands, Guam and the Northern Marianas, American Samoa; Alaska in parts; the Great Lakes | NOAA NCEI's coastal elevation models, cut out by NOAA's server | About 3 m on most coasts, 10 to 16 m on older models, about 90 m in the Great Lakes |
   | Canada: surveyed coasts, harbours and channels | The Canadian Hydrographic Service's NONNA-10 surveys | About 10 to 15 m, where surveyed |
   | New Zealand: coasts surveyed by lidar since 2024 | LINZ's coastal lidar (New Zealand Coastal LiDAR 1m DEM), read straight from LINZ's public files | Down to a few metres, near shore and to about 25 m deep |
@@ -167,7 +167,7 @@ Where the area takes in land, 3D opens on the water alone; the Depth tab brings 
 - **Marine park zones:** no-take zones in green, limited fishing in yellow, general use in
   blue; all zones, or the no-take ones alone. Tap a zone for its park, its official zone name
   and what fishing it allows. With the GPS on, the app warns when the boat enters a no-take
-  zone.
+  zone (an aid only: it can be late or miss one).
 - **Reef and island names:** about 9,600 reefs, islands, shoals, banks and rocks, with the
   numbers of unnamed reefs when you zoom in.
 - **Boat ramps:** about 2,700, from OpenStreetMap.
@@ -244,7 +244,7 @@ signal the chart is your depths and saved satellite on a plain background.
 - **GPS:** the boat on the chart and in 3D, with speed, course and accuracy, and a follow mode.
 - **Your own files:** GeoTIFF depth surveys and PMTiles charts.
 - **Marine park zones, reef and island names and boat ramps** round Australia, each with a
-  switch, and a warning on the way into a no-take zone.
+  switch, and a warning on the way into a no-take zone (an aid only: it can be late or miss one).
 - **Layers you can switch off, fade and rename,** each with its own switch and slider in the
   Layers panel. A hidden depth layer is taken off the chart and its file is closed, so it uses
   no memory until you show it again.
@@ -263,6 +263,8 @@ signal the chart is your depths and saved satellite on a plain background.
   at the full 10 m, and the 3D view holds about a million cells, which a phone browser draws
   comfortably.
 - **Installing is by hand,** from Safari. There is no App Store listing.
+- **iOS 16.4 or newer.** The map library the app is built on needs it, so an iPhone 6s, 7 or
+  first SE (which stop at iOS 15) can't run the app.
 
 ## Storage on the phone
 
@@ -382,7 +384,7 @@ this file. All three need the internet, because they download real depths.
 | Folder or file | What's in it |
 |---|---|
 | `js/` | The app: `app.js` starts it; `seabed.js` downloads depths for the box drawn with `areapicker.js`, and for high detail outside Australia `overseas.js` finds and fetches the finer depths and `composite.js` puts them together over the worldwide ones and writes the GeoTIFF; `survey.js`, `charts.js` and `depth.js` read and draw them; `terrain.js` runs the 3D view; `places.js` draws the marine park zones, names and ramps; `units.js` holds the units; `updates.js` keeps the app up to date; `basemap.js`, `waypoints.js`, `gps.js`, `offline.js`, `files.js`, `db.js` are what their names say |
-| `3d/` | The 3D viewer: the Android app's (`terrain3d-web`), changed only in where it loads three.js from, how it is handed its grid and map tiles, keeping land hidden after a reload, a map credit that wraps instead of being cut short, and the wording of its own-map form |
+| `3d/` | The 3D viewer: the Android app's (`terrain3d-web`), from before Android 1.5.0, with these changes: three.js is loaded from `vendor/`; the grid, its details and map tiles are handed over by the app (`bridge.meta`, `bridge.grid`, `drapeTile`); land stays hidden after a full reload (`keepHidden`); the on-screen credit shows the map's credit first, then the depth source's own credit, and shows in full when tapped; the look is restyled in `terrain.css` (plainer colours, square corners); no emoji on the Waypoint and Boat buttons or the boat chip; `viewport-fit=cover`. It has Android 1.5.0's red shallow-limit line, and its depth readout follows the app's position format; it adds its own man overboard button |
 | `vendor/` | MapLibre GL JS, three.js, PMTiles, geotiff.js and proj4js, as released, with their licences. The two three.js add-ons have their import line pointed at the copy beside them |
 | `glyphs/` | Lettering for depth labels, kept with the app so labels work offline |
 | `data/` | Marine park zones, reef and island names and boat ramps, as the Android app carries them. Fetched only when switched on |
@@ -396,8 +398,8 @@ this file. All three need the internet, because they download real depths.
 SeaBathy has no accounts, ads or analytics, and sends nothing to this project. Your position,
 waypoints and depths stay on your phone. The app talks only to:
 
-- **the depth servers** when you download depths: GMRT; for high detail, IMAS in Australia (or, while
-  IMAS's server is closed, AusSeabed: warehouse.ausseabed.gov.au and
+- **the depth servers** when you download depths: GMRT; for high detail, IMAS in Australia (or, when
+  IMAS's server fails or refuses, AusSeabed: warehouse.ausseabed.gov.au and
   ausseabed-public-bathymetry.s3.ap-southeast-2.amazonaws.com),
   and elsewhere NOAA (gis.ngdc.noaa.gov), the Canadian Hydrographic Service
   (nonna-geoserver.data.chs-shc.ca), EMODnet (ows.emodnet-bathymetry.eu), LINZ's public files
@@ -435,11 +437,12 @@ number.
 | Map or data | Credit | Terms |
 |---|---|---|
 | High-detail depths, Australia | Flukes, E. (2026). Multi-resolution bathymetry composite surface for Australian waters (EEZ) [Dataset]. Institute for Marine and Antarctic Studies. https://doi.org/10.25959/Y9VF-V723 | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Not to be used for navigation |
+| High-detail depths, Australia, when IMAS's server fails or refuses | Geoscience Australia, AusBathyTopo depth models and compilations; AusSeabed surveys, © Commonwealth of Australia (Geoscience Australia, Australian Hydrographic Office) and other survey owners (each survey is listed in `data/ausseabed.json`). On the chart: "Depths: Geoscience Australia, AusBathyTopo depth models and compilations (CC BY 4.0)" / "Depths: AusSeabed surveys, © Commonwealth of Australia (Geoscience Australia, Australian Hydrographic Office) and other survey owners (CC BY 4.0)" | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Not to be used for navigation |
 | High-detail depths, USA | NOAA National Centers for Environmental Information, coastal digital elevation models (DEM global mosaic). On the chart: "Depths: NOAA NCEI coastal DEMs (public domain)" | US public domain. Not to be used for navigation |
 | High-detail depths, Canada | Canadian Hydrographic Service, NONNA-10 bathymetric data. On the chart: "Contains information licensed under the Open Government Licence - Canada (CHS NONNA, not for navigation)" | [Open Government Licence - Canada](https://open.canada.ca/en/open-government-licence-canada). Non-navigational data |
 | High-detail depths, Europe | EMODnet Bathymetry Consortium (2024), EMODnet Digital Bathymetry (DTM 2024) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
 | High-detail depths, New Zealand | Toitū Te Whenua Land Information New Zealand, New Zealand Coastal LiDAR 1m DEM | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
-| High-detail depths, Pacific islands | Digital Earth Pacific, Pacific Community (SPC), satellite-derived bathymetry (an estimate) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
+| High-detail depths, Pacific islands | Digital Earth Pacific, Pacific Community (SPC), satellite-derived bathymetry (an estimate); contains modified Copernicus Sentinel data 2024 (ESA) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
 | Worldwide depths | GMRT, the Global Multi-Resolution Topography synthesis: Ryan et al. 2009, doi:10.1029/2008GC002332 | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Not to be used for navigation |
 | Marine park zones | From each authority's own zoning: Australian Marine Parks, DCCEEW; Great Barrier Reef Marine Park Authority; Queensland Government; NSW Department of Primary Industries (Fisheries); SA Department for Environment and Water; WA Department of Primary Industries and Regional Development; CAPAD 2024, DCCEEW | CC BY. A guide only: the official zoning map and rules for each park are the law |
 | Reef and island names | Composite Gazetteer of Australia, Geoscience Australia and the states and territories; Great Barrier Reef Features, Great Barrier Reef Marine Park Authority | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
@@ -448,7 +451,7 @@ number.
 | OpenStreetMap | © OpenStreetMap contributors | ODbL. Shown as you look at it only: its tile servers do not allow saving offline, and the app does not offer it |
 | OpenTopoMap | Map data: © OpenStreetMap contributors, SRTM. Map style: © OpenTopoMap | CC-BY-SA. Asks for no bulk downloads; not saved offline |
 | USGS Imagery | USGS The National Map | US public domain |
-| Sentinel-2 satellite | EOxCloudless https://cloudless.eox.at by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2024) | [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/): non-commercial use, keep the credit. Offered for saving offline, at a gentle pace |
+| Sentinel-2 satellite | EOxCloudless https://cloudless.eox.at by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2024) | [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/): non-commercial use, keep the credit. Small areas can be saved offline (up to zoom 14 and 5,000 tiles, about 6 tiles a second), as EOX asks of apps using its free service |
 | Latest true colour | NASA Global Imagery Browse Services (GIBS), part of NASA's ESDIS | NASA data, credit requested |
 
 The depths are shown resampled and coloured by SeaBathy, and a bigger area comes as a coarser
@@ -462,4 +465,7 @@ only a map whose terms allow it, and type the credit its owner asks for.
 **The pictures in this file** show depths from the IMAS multi-resolution bathymetry composite
 (Flukes 2026, CC BY 4.0), the basemap by OpenFreeMap © OpenMapTiles, © OpenStreetMap
 contributors, and the satellite picture EOxCloudless https://cloudless.eox.at by EOX IT
-Services GmbH (Contains modified Copernicus Sentinel data 2024).
+Services GmbH (Contains modified Copernicus Sentinel data 2024). `screenshots/3d-satellite.jpg`
+contains that EOxCloudless picture and is shared under
+[CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/), not the GPL; the other
+pictures carry no satellite picture.

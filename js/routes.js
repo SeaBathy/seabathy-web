@@ -4,6 +4,7 @@
 
 import { setting } from './db.js';
 import * as charts from './charts.js';
+import * as survey from './survey.js';
 import * as tools from './tools.js';
 import * as units from './units.js';
 import * as waypoints from './waypoints.js';
@@ -12,8 +13,8 @@ import { buildGpx } from './gpx.js';
 import { $, add, backFrom, card, closeSheet, confirmCard, el, field, heading, mini, note, openSheet, refreshSheet, row, saveFile, svg, toast, topSheet } from './ui.js';
 
 const M_PER_NM = 1852;
-/** The most places a leg's depths are read at. */
-const SAMPLES = 60;
+/** The most places a leg's depths are read at: enough for a 10 m survey along 180 km. */
+const SAMPLES = 20000;
 const EXPORT_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z" fill="currentColor"/></svg>';
 
 let map = null;
@@ -61,7 +62,8 @@ const speedLabel = () => `${Number.isInteger(cruise) ? cruise.toFixed(1) : cruis
 // ---------------------------------------------------------------- on the chart
 
 function draw() {
-  const coordinates = points.map((p) => [p.lng, p.lat]);
+  // Taken the short way round, across 180° when that is shorter.
+  const coordinates = tools.unwrapped(points).map((p) => [p.lng, p.lat]);
   map?.getSource('sb-route')?.setData({
     type: 'FeatureCollection',
     features: [
@@ -144,29 +146,62 @@ function addPoint(point) {
 
 // ---------------------------------------------------------------- the legs
 
+/** True when [chart]'s outline overlaps the box from [west] to [east] (east may run past 180). */
+function overlaps(chart, west, south, east, north) {
+  const [w, s, e, n] = chart.bounds;
+  if (s > north || n < south) return false;
+  return [-360, 0, 360].some((shift) => w <= east + shift && e >= west + shift);
+}
+
 /**
- * The least depth along a leg, from the depth layers shown. Answers { known, height } where
- * height is the highest seabed met (negative under water, positive where the leg crosses land
- * or drying ground) and known is how many of the places looked at had a depth.
+ * The least depth along a leg, from the depth surveys shown. Answers { known, of, height,
+ * spacing, coarse } where height is the highest seabed met (negative under water, positive
+ * where the leg crosses land or drying ground), known is how many of the [of] places looked
+ * at had a depth, and spacing is the metres between them. The places are about a cell of the
+ * finest survey apart and each takes the highest of the cells round it, so a reef the line
+ * crosses is found; coarse says a very long leg was read more thinly than that.
  */
 export async function leastDepth(from, to) {
-  const steps = Math.max(8, Math.min(SAMPLES, Math.ceil(tools.distanceM(from, to) / 100)));
-  let height = -Infinity;
-  let known = 0;
+  const metres = tools.distanceM(from, to);
+  const dLng = tools.lngStep(from.lng, to.lng);
+  const surveys = charts.list().filter((c) => c.visible !== false && c.kind === 'geotiff' && c.tiff
+    && overlaps(c, Math.min(from.lng, from.lng + dLng), Math.min(from.lat, to.lat), Math.max(from.lng, from.lng + dLng), Math.max(from.lat, to.lat)));
+  const cell = Math.min(...surveys.map((c) => survey.cellMetres(c)).filter((m) => m > 0 && Number.isFinite(m)));
+  const wanted = Math.ceil(metres / (Number.isFinite(cell) ? cell * 0.9 : 100));
+  const steps = Math.max(8, Math.min(SAMPLES, wanted));
+  const lngs = new Float64Array(steps + 1);
+  const lats = new Float64Array(steps + 1);
   for (let i = 0; i <= steps; i++) {
     const t = i / steps;
-    const value = await charts.surveyDepthAt(from.lng + (to.lng - from.lng) * t, from.lat + (to.lat - from.lat) * t);
-    if (value === null) continue;
+    lngs[i] = tools.wrapLng(from.lng + dLng * t);
+    lats[i] = from.lat + (to.lat - from.lat) * t;
+  }
+  // Each place takes the topmost survey with a depth there, as the crosshair does.
+  const heights = new Float64Array(steps + 1).fill(NaN);
+  for (let k = surveys.length - 1; k >= 0; k--) {
+    let read;
+    try {
+      read = await survey.lineHeights(surveys[k], lngs, lats);
+    } catch {
+      continue;
+    }
+    for (let i = 0; i <= steps; i++) if (heights[i] !== heights[i] && read[i] === read[i]) heights[i] = read[i];
+  }
+  let height = -Infinity;
+  let known = 0;
+  for (const value of heights) {
+    if (value !== value) continue;
     known++;
     height = Math.max(height, value);
   }
-  return { known, of: steps + 1, height: known ? height : null };
+  return { known, of: steps + 1, height: known ? height : null, spacing: metres / steps, coarse: wanted > steps };
 }
 
 function depthLine(found) {
-  if (!found.known) return 'No depths on the device for this leg';
+  if (!found.known) return 'No depths on the device for this leg (only depth surveys are read)';
   const part = found.known < found.of ? ' (where there are depths)' : '';
-  return found.height > 0 ? `Crosses land or drying ground${part}` : `Least depth ${units.depthText(found.height)}${part}`;
+  const thin = found.coarse ? `, read every ${Math.round(found.spacing)} m` : '';
+  return found.height > 0 ? `Crosses land or drying ground${part}` : `Least depth ${units.depthText(found.height)} on the survey grid${thin}${part}`;
 }
 
 function openLegs() {
@@ -174,7 +209,7 @@ function openLegs() {
     const legs = legsOf(points);
     let run = 0;
     add(body,
-      note(`Departing now at ${speedLabel()}. Depths are from the depth layers shown, with no tide.`),
+      note(`Departing now at ${speedLabel()}. Depths are from the depth surveys shown, with no tide.`),
       legs.map((leg, i) => {
         run += leg.metres;
         const depth = el('span', { class: 'row-detail leg-depth', text: 'Reading the depths…' });
@@ -214,12 +249,16 @@ async function save() {
 }
 
 function show(route, { reverse = false } = {}) {
+  if (tools.mobActive()) {
+    toast('End the man overboard alert first');
+    return;
+  }
   points = route.points.map((p) => ({ ...p }));
   if (reverse) points.reverse();
   shownName = route.name;
   if (tools.mode() !== 'route') tools.toggle('route');
   changed();
-  const lngs = points.map((p) => p.lng);
+  const lngs = tools.unwrapped(points).map((p) => p.lng);
   const lats = points.map((p) => p.lat);
   map.fitBounds([[Math.min(...lngs), Math.min(...lats)], [Math.max(...lngs), Math.max(...lats)]], { padding: 70, maxZoom: 14, animate: false });
 }
@@ -275,12 +314,15 @@ export function openLibrary() {
 export async function addAll(routes) {
   let added = 0;
   for (const route of routes) {
-    const usable = (route.points || []).filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lng));
+    const usable = (Array.isArray(route?.points) ? route.points : [])
+      .filter((p) => p && Number.isFinite(p.lat) && Number.isFinite(p.lng) && Math.abs(p.lat) <= 90 && Math.abs(p.lng) <= 180);
     if (usable.length < 2) continue;
-    const same = saved.some((s) => s.name === route.name && s.points.length === usable.length
+    // Compared by the name it would be kept under: cut to 60 letters, and any name at all for one without.
+    const incoming = (typeof route.name === 'string' ? route.name : '').slice(0, 60);
+    const same = saved.some((s) => (!incoming || s.name === incoming) && s.points.length === usable.length
       && s.points.every((p, i) => Math.abs(p.lat - usable[i].lat) < 1e-6 && Math.abs(p.lng - usable[i].lng) < 1e-6));
     if (same) continue;
-    saved.push({ id: newId(), name: (route.name || `Route ${saved.length + 1}`).slice(0, 60), points: usable.map((p) => ({ lat: p.lat, lng: p.lng, ...(p.name ? { name: p.name } : {}) })), created: Date.now() });
+    saved.push({ id: newId(), name: incoming || `Route ${saved.length + 1}`, points: usable.map((p) => ({ lat: p.lat, lng: p.lng, ...(typeof p.name === 'string' && p.name ? { name: p.name.slice(0, 60) } : {}) })), created: Date.now() });
     added++;
   }
   if (added) await persist();
@@ -291,7 +333,8 @@ export async function start(theMap) {
   map = theMap;
   saved = await setting.get('routes', []);
   points = await setting.get('routeDraft', []);
-  cruise = await setting.get('cruiseKnots', 20);
+  const knots = Number(await setting.get('cruiseKnots', 20));
+  cruise = knots >= 1 && knots <= 80 ? knots : 20;
   tools.register('route', {
     button: '#btn-route',
     // The card itself says what a tap does.

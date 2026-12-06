@@ -1366,6 +1366,69 @@ await step('3D: the seabed opens in 3D; height, a depth band, colours, the boat 
   const dropped = await page.evaluate(() => window.seabathy.waypoints.list()[0]);
   expect(/m deep \(from the 3D view\)/.test(dropped.desc) && dropped.lng > 148.9 && dropped.lng < 149.3 && dropped.lat > -20.4 && dropped.lat < -20.0, `the waypoint is ${JSON.stringify(dropped)}`);
 
+  // The Map tab: the satellite picture laid on the seabed with its credit, the satellite picture
+  // of the area saved for use with no signal and then given to 3D from the phone, and a map link
+  // of your own added (credited with its server) and taken out again. The test server stands in
+  // for the satellite server, and the save is kept to a few tiles.
+  const satWas = await page.evaluate((url) => {
+    const s = window.seabathy.basemap.SATELLITES.find((p) => p.canSave);
+    const was = { url: s.url, save: s.save };
+    s.url = url;
+    s.save = { ...s.save, maxZoom: 10 };
+    return was;
+  }, `${DATA}xyz/{z}/{x}/{y}.png`);
+  let drapeAsked = 0;
+  const countDrape = (request) => { if (request.url().includes('/xyz/')) drapeAsked++; };
+  page.on('request', countDrape);
+  try {
+    await frame.locator('[data-tab="map"]').click();
+    await frame.locator('.map-item', { hasText: 'Sentinel-2' }).click();
+    await page.waitForFunction(() => document.querySelector('#view3d').contentWindow.__perf.stream?.loaded > 0, null, { timeout: 60000 });
+    const satCredit = await inside((w, d) => d.querySelector('#map-credit').textContent);
+    expect(drapeAsked > 0, 'the satellite picture was not asked for');
+    expect(satCredit.includes('EOX') && satCredit.includes('GMRT'), `with the satellite picture on the seabed, the 3D credit is "${satCredit}"`);
+    expect(await frame.locator('#btn-save-offline').isVisible(), 'Save this area offline is not offered for the satellite picture');
+    const packsBefore = await page.evaluate(() => window.seabathy.offline.list().length);
+    await frame.locator('#btn-save-offline').click();
+    await page.waitForFunction((n) => window.seabathy.offline.list().length > n, packsBefore, { timeout: 120000 });
+    const satPack = await page.evaluate(() => window.seabathy.offline.list().find((p) => p.source === 'sat:eox_s2cloudless'));
+    expect(satPack && satPack.tiles > 0 && satPack.failed === 0 && satPack.maxZoom <= 10, `the satellite area was saved as ${JSON.stringify(satPack)}`);
+    // A saved tile comes from the phone: the server is not asked for it.
+    const askedBefore = drapeAsked;
+    const fromPhone = await page.evaluate(async (pack) => {
+      const z = pack.minZoom;
+      const lng = (pack.bounds[0] + pack.bounds[2]) / 2;
+      const sin = Math.sin((((pack.bounds[1] + pack.bounds[3]) / 2) * Math.PI) / 180);
+      const x = Math.floor(((lng + 180) / 360) * 2 ** z);
+      const y = Math.floor((0.5 - Math.log((1 + sin) / (1 - sin)) / (4 * Math.PI)) * 2 ** z);
+      const bytes = await window.SeaBathy3D.drapeTile('eox_s2cloudless', z, x, y);
+      return bytes ? bytes.byteLength : 0;
+    }, satPack);
+    expect(fromPhone > 0 && drapeAsked === askedBefore, `a saved satellite tile came as ${fromPhone} bytes, with ${drapeAsked - askedBefore} requests to the server`);
+    await page.evaluate(() => window.seabathy.offline.removePack(window.seabathy.offline.list().find((p) => p.source === 'sat:eox_s2cloudless')));
+
+    // A map link of your own: added, credited with its server as well as its name, and removed.
+    await frame.locator('.map-add').click();
+    await frame.locator('#custom-name').fill('Test link');
+    await frame.locator('#custom-url').fill(`${DATA}xyz/{z}/{x}/{y}.png`);
+    await frame.locator('#custom-add').click();
+    await frame.locator('.map-item.selected', { hasText: 'Test link' }).waitFor({ timeout: 10000 });
+    const ownCredit = await inside((w, d) => d.querySelector('#map-credit').textContent);
+    expect(ownCredit.includes('Test link (Map: localhost)') && ownCredit.includes('GMRT'), `your own map link is credited "${ownCredit}"`);
+    await frame.locator('.map-item', { hasText: 'Test link' }).locator('.map-remove').click();
+    const afterRemove = await inside((w, d) => ({
+      left: [...d.querySelectorAll('.map-item')].some((n) => n.textContent.includes('Test link')),
+      selected: d.querySelector('.map-item.selected')?.textContent || ''
+    }));
+    expect(!afterRemove.left && afterRemove.selected.includes('Depth colours'), `after removing the link: ${JSON.stringify(afterRemove)}`);
+  } finally {
+    page.off('request', countDrape);
+    await page.evaluate((was) => Object.assign(window.seabathy.basemap.SATELLITES.find((p) => p.canSave), was), satWas);
+    // Back on depth colours, so the next opening asks no map server.
+    const depthChoice = frame.locator('.map-item', { hasText: 'Depth colours' });
+    if (await depthChoice.count()) await depthChoice.first().click();
+  }
+
   expect(first.partial === false, 'with the whole survey on screen, 3D opened on only part of it');
   await frame.locator('#btn-close').click();
   await page.waitForFunction(() => !document.querySelector('#view3d') && !window.SeaBathy3D, null, { timeout: 10000 });
@@ -1683,6 +1746,63 @@ await step('Save for offline: the area is drawn as a box, its detail picked ther
   expect(/SAVED AREAS/.test(await page.locator('#sheet-body').innerText()), 'the saved area is not listed');
   await closeSheet(page);
   return `${pack.tiles} tiles, ${pack.bytes} bytes, zoom ${pack.minZoom} to ${pack.maxZoom}; the box said "${says}"`;
+});
+
+await step('Offline saves: a box across the 180° line keeps both sides, a server that refuses stops the save and keeps what came, and saving again fetches only the gaps', async () => {
+  const got = await page.evaluate(async () => {
+    const tiles = await import('./js/tiles.js');
+    const offline = await import('./js/offline.js');
+    const seabed = await import('./js/seabed.js');
+    const columns = (bounds, z) => [...new Set([...tiles.tilesIn(bounds, z, z)].map(([, x]) => x))].sort((a, b) => a - b);
+    const across = [178, -18, 182, -17];
+    const sums = {
+      across: columns(across, 8), mirror: columns([-182, -18, -178, -17], 8), plain: columns([149, -21, 150, -20], 8),
+      count: tiles.countTiles(across, 8, 8), listed: [...tiles.tilesIn(across, 8, 8)].length,
+      within: [0, 1, 254, 255, 128].map((x) => tiles.tileWithin(across, 8, 8, 8, x, [...tiles.tilesIn(across, 8, 8)][0][2])),
+      world: tiles.countTiles([-200, -10, 200, 10], 2, 2),
+      dateLine: [seabed.crossesDateLine({ west: 179, east: 181 }), seabed.crossesDateLine({ west: -181, east: -179 }), seabed.crossesDateLine({ west: 150, east: 151 })]
+    };
+    // A server that serves three tiles and then refuses.
+    const source = 'test:refusing';
+    const bounds = [149.0, -20.3, 149.2, -20.1];
+    const total = offline.count(bounds, 8, 12);
+    let calls = 0;
+    const refusing = async () => {
+      calls++;
+      if (calls > 3) {
+        const error = new Error('The map server answered 403');
+        error.status = 403;
+        throw error;
+      }
+      return new Uint8Array([1, 2, 3]).buffer;
+    };
+    const first = await offline.download({ source, label: 'Test', bounds, minZoom: 8, maxZoom: 12, fetchTile: refusing, atOnce: 1, perSecond: 200 });
+    const firstCalls = calls;
+    // The same area again, with the server serving: only the tiles not already saved are asked for.
+    let again = 0;
+    const serving = async () => { again++; return new Uint8Array([4, 5, 6]).buffer; };
+    const second = await offline.download({ source, label: 'Test', bounds, minZoom: 8, maxZoom: 12, fetchTile: serving, atOnce: 2, perSecond: 200 });
+    const packs = offline.list().filter((p) => p.source === source).length;
+    await offline.removeSource(source);
+    // Too many tiles for the map's own limit is refused before anything is fetched.
+    let capped = '';
+    try {
+      await offline.download({ source, label: 'Test', bounds, minZoom: 8, maxZoom: 12, fetchTile: serving, maxTiles: 5 });
+    } catch (error) {
+      capped = error.message;
+    }
+    return { sums, total, first: { tiles: first.tiles, failed: first.failed, stopped: first.stopped || '' }, firstCalls, again, second: { tiles: second.tiles, failed: second.failed, stopped: second.stopped || '' }, packs, capped };
+  });
+  const { sums } = got;
+  expect(sums.across.join() === '0,1,254,255' && sums.mirror.join() === '0,1,254,255', `a box from 178 to 182 saves columns ${sums.across}, and one from -182 to -178 ${sums.mirror}`);
+  expect(sums.plain.length >= 1 && sums.plain.every((x) => x > 128 && x < 255), `an ordinary box saves columns ${sums.plain}`);
+  expect(sums.count === sums.listed && sums.within.join() === 'true,true,true,true,false', `across the line: ${sums.count} counted, ${sums.listed} listed, within ${sums.within}`);
+  expect(sums.world === 4 * 2, `a box wider than the world counts ${sums.world} tiles at zoom 2`);
+  expect(sums.dateLine.join() === 'true,true,false', `the 180° note shows for ${sums.dateLine}`);
+  expect(got.first.tiles === 3 && got.first.failed === got.total - 3 && /refused/.test(got.first.stopped) && got.firstCalls === 6, `a refusing server: ${JSON.stringify(got.first)} after ${got.firstCalls} requests`);
+  expect(got.again === got.total - 3 && got.second.tiles === got.total && got.second.failed === 0 && !got.second.stopped && got.packs === 1, `saving again asked ${got.again} of ${got.total} tiles and gave ${JSON.stringify(got.second)}, ${got.packs} saved areas`);
+  expect(/most for this map is 5/.test(got.capped), `a save over the map's limit said "${got.capped}"`);
+  return `${got.total} tiles: 3 saved before the server refused, the other ${got.again} fetched by the second save`;
 });
 
 await step('Maps: satellite overlay with its opacity, a basemap change, and a bad tile link refused', async () => {
@@ -2049,7 +2169,19 @@ await step('Marine parks and places: zones, reef and island names and boat ramps
   await openMenu(page, 'menu-places');
   await page.click('#zones-notake');
   await closeSheet(page);
-  expect(JSON.stringify(await page.evaluate(() => window.seabathy.map.getFilter('sb-over-zones-fill'))) === JSON.stringify(['==', ['get', 'c'], 'nt']), 'no-take only does not leave out the other zones');
+  const noTakeFilter = await page.evaluate(() => window.seabathy.map.getFilter('sb-over-zones-fill'));
+  expect(noTakeFilter && noTakeFilter[0] === 'all' && JSON.stringify(noTakeFilter[1]) === JSON.stringify(['==', ['get', 'c'], 'nt']), `no-take only does not leave out the other zones: ${JSON.stringify(noTakeFilter)}`);
+  // Seasonal zones: both days included, seasons over the new year, and all year when the dates can't be read.
+  const seasons = await page.evaluate(() => {
+    const { inSeason, seasonLabel, seasonToday } = window.seabathy.places;
+    return [
+      inSeason('11-01', '04-30', '12-06'), inSeason('11-01', '04-30', '04-30'), !inSeason('11-01', '04-30', '05-01'),
+      !inSeason('05-01', '10-31', '12-06'), inSeason('05-01', '10-31', '05-01'), inSeason(undefined, '10-31', '12-06'), inSeason('Nov', 'Apr', '07-01'),
+      seasonLabel('11-01', '04-30') === '1 Nov to 30 Apr', seasonLabel(null, '04-30') === null,
+      seasonToday(new Date(Date.UTC(2026, 11, 31, 14))) === '01-01', seasonToday(new Date(Date.UTC(2026, 6, 1, 12))) === '07-01'
+    ];
+  });
+  expect(seasons.every(Boolean), `the seasonal zone checks gave ${JSON.stringify(seasons)}`);
 
   // The warning on the way into a no-take zone, and the word on the way out.
   const spot = await page.evaluate(async () => {
@@ -2078,7 +2210,7 @@ await step('Marine parks and places: zones, reef and island names and boat ramps
   await shot(page, '7d-no-take');
   await page.click('#notake-ok');
   await boatTo(-30, 160);
-  await page.waitForFunction(() => /left the no-take zone/.test(document.querySelector('#toast').textContent) && !document.querySelector('#toast').hidden, null, { timeout: 30000 });
+  await page.waitForFunction(() => /no longer shows you in a no-take zone/.test(document.querySelector('#toast').textContent) && !document.querySelector('#toast').hidden, null, { timeout: 30000 });
   await page.evaluate(() => { for (let i = 0; i < 3 && window.seabathy.gps.isOn(); i++) window.seabathy.gps.tap(); });
   await context.setGeolocation(FIX);
 
@@ -2099,9 +2231,9 @@ await step('Marine parks and places: zones, reef and island names and boat ramps
   });
   if (ramp) expect(/Boat ramp/i.test(await tapCard(ramp.x, ramp.y)), 'a tap on a ramp did not say it is one');
   // Once fetched, each file is kept for use with no signal.
-  const keptNow = () => page.evaluate(async () => (await (await caches.open('seabathy-data-4')).keys()).map((r) => r.url.split('/').pop()).sort().join());
+  const keptNow = () => page.evaluate(async () => (await (await caches.open('seabathy-data-5')).keys()).map((r) => r.url.split('/').pop()).sort().join());
   // The file just fetched may take a moment to show up as kept.
-  if (worker) await page.waitForFunction(async () => (await (await caches.open('seabathy-data-4')).keys()).length >= 3, null, { timeout: 15000 }).catch(() => {});
+  if (worker) await page.waitForFunction(async () => (await (await caches.open('seabathy-data-5')).keys()).length >= 3, null, { timeout: 15000 }).catch(() => {});
   const keptFiles = worker ? await keptNow() : 'not checked';
   if (worker) expect(keptFiles === 'places.geojson,ramps.geojson,zones.geojson', `kept for offline use: ${keptFiles || 'nothing'}`);
   // All off again: nothing left on the chart or in the credits.
@@ -2310,6 +2442,110 @@ await step('Man overboard: the spot is marked at the boat, the way back is shown
   return back.replace(/\s+/g, ' ').slice(0, 90);
 });
 
+// ---------------------------------------------------------------- man overboard safety, 2D shoal rim, route sums
+// A block of its own: each check sets up what it needs and tidies away after itself.
+
+/** The GPS on and settled at [where]. */
+async function gpsAt(where) {
+  await context.setGeolocation(where);
+  if (!(await page.evaluate(() => window.seabathy.gps.isOn()))) await page.click('#btn-gps');
+  await page.waitForFunction(([lat, lng]) => {
+    const fix = window.seabathy.gps.lastFix();
+    return fix && Math.abs(fix.coords.latitude - lat) < 1e-6 && Math.abs(fix.coords.longitude - lng) < 1e-6;
+  }, [where.latitude, where.longitude], { timeout: 30000 });
+}
+
+async function gpsOffAndTidy(markId) {
+  await page.evaluate(() => { for (let i = 0; i < 3 && window.seabathy.gps.isOn(); i++) window.seabathy.gps.tap(); });
+  await context.setGeolocation(FIX);
+  if (!markId) return;
+  await page.locator(`.wpt[data-id="${markId}"]`).evaluate((node) => node.click());
+  await page.click('#wpt-delete');
+  await page.click('#confirm-yes');
+  await closeSheet(page);
+}
+
+await step('Man overboard: an old GPS position is not used straight away, and the spot goes on the next new one', async () => {
+  const before = await page.evaluate(() => window.seabathy.waypoints.list().length);
+  await gpsAt(FIX);
+  // A position that came a minute ago, as after the phone was locked: the page's clock runs a minute behind while it comes.
+  const old = { latitude: FIX.latitude + 0.002, longitude: FIX.longitude, accuracy: 6 };
+  await page.evaluate(() => { window.__realNow = Date.now; Date.now = () => window.__realNow() - 60000; });
+  try {
+    await gpsAt(old);
+  } finally {
+    await page.evaluate(() => { Date.now = window.__realNow; });
+  }
+  await page.click('#btn-mob');
+  await page.waitForFunction(() => /MAN OVERBOARD/.test(document.querySelector('#toolcard').textContent), null, { timeout: 10000 });
+  const waiting = await page.locator('#toolcard').innerText();
+  expect(/Waiting for the GPS/.test(waiting), `with a position a minute old the card said: ${waiting.replace(/\s+/g, ' ')}`);
+  expect(await page.evaluate((n) => window.seabathy.waypoints.list().length === n, before), 'the spot was marked at the old position');
+  const now = { latitude: FIX.latitude + 0.004, longitude: FIX.longitude, accuracy: 6 };
+  await context.setGeolocation(now);
+  await page.waitForFunction(() => window.seabathy.waypoints.list().some((w) => /^MOB /.test(w.name)), null, { timeout: 8000 });
+  const mark = await page.evaluate(() => window.seabathy.waypoints.list().find((w) => /^MOB /.test(w.name)));
+  const card = await page.locator('#toolcard').innerText();
+  expect(Math.abs(mark.lat - now.latitude) < 1e-6 && !/old: check it/.test(card), `the spot went on ${mark.lat}, the card says: ${card.replace(/\s+/g, ' ')}`);
+  await page.click('#mob-end');
+  await gpsOffAndTidy(mark.id);
+  return 'waited for a new position';
+}, !windowsWebkit);
+
+await step('Man overboard: the way back shows even when the mark can\'t be saved, and the route tool can\'t take its card', async () => {
+  await gpsAt(FIX);
+  await page.evaluate(() => {
+    window.__put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (...args) {
+      if (this.name === 'waypoints') throw new DOMException('The phone is full', 'QuotaExceededError');
+      return window.__put.apply(this, args);
+    };
+  });
+  try {
+    await page.click('#btn-mob');
+    await page.waitForFunction(() => /back, steer/.test(document.querySelector('#toolcard').textContent), null, { timeout: 15000 });
+    await page.waitForFunction(() => /couldn.t be saved/.test(document.querySelector('#toolcard').textContent), null, { timeout: 10000 });
+  } finally {
+    await page.evaluate(() => { IDBObjectStore.prototype.put = window.__put; });
+  }
+  await page.click('#btn-route');
+  const card = await page.locator('#toolcard').innerText();
+  const routeOn = await page.evaluate(() => document.querySelector('#btn-route').classList.contains('active'));
+  expect(/MAN OVERBOARD/.test(card) && !routeOn, `after a tap on Route the card says: ${card.replace(/\s+/g, ' ')}`);
+  await page.click('#mob-end');
+  expect(await page.locator('#toolcard').isHidden(), 'End left the alert up');
+  await gpsOffAndTidy(null);
+  return card.replace(/\s+/g, ' ').slice(0, 90);
+});
+
+await step('Small sums: a one-cell shoal is red in 2D, lines across 180° go the short way, and a GPX route with no name comes in once', async () => {
+  const got = await page.evaluate(async () => {
+    const { depth, tools, routes, db } = window.seabathy;
+    const cols = 16;
+    const rows = 16;
+    const values = new Float32Array(cols * rows).fill(-30);
+    // (6 + 7) & 7 = 5: between two stripes, where only the rim marks it.
+    values[7 * cols + 6] = -2;
+    const ramp = { ...depth.defaultRamp(), shallowMetres: 0, deepMetres: -50, hillshadeExaggeration: 0 };
+    const pixels = depth.renderDepth(values, cols, rows, ramp, { cellX: 10, cellY: 10, shallow: 10 });
+    const at = (7 * cols + 6) * 4;
+    const line = tools.unwrapped([{ lat: -17, lng: 178.4 }, { lat: -17.2, lng: -178.8 }]).map((p) => p.lng);
+    const saved = routes.list();
+    const n = saved.length;
+    const unnamed = { name: '', points: [{ lat: -20.1, lng: 148.9 }, { lat: -20.2, lng: 149.0 }] };
+    const long = { name: 'A route with a name far longer than sixty letters, as some plotters write', points: [{ lat: -20.3, lng: 148.9 }, { lat: -20.4, lng: 149.0 }] };
+    const first = await routes.addAll([unnamed, long]);
+    const second = await routes.addAll([unnamed, long]);
+    saved.splice(n);
+    await db.setting.set('routes', saved);
+    return { shoal: [pixels[at], pixels[at + 1], pixels[at + 2]], line, step: tools.lngStep(178.4, -178.8), first, second };
+  });
+  expect(got.shoal.join() === '229,20,30', `a one-cell shoal between the stripes is drawn ${got.shoal.join()}`);
+  expect(Math.abs(got.step - 2.8) < 1e-9 && Math.abs(got.line[1] - 181.2) < 1e-9, `across 180° the line runs ${got.line.join(' to ')}`);
+  expect(got.first === 2 && got.second === 0, `the same routes came in ${got.first} then ${got.second} times`);
+  return 'shoal rim, 180°, GPX routes';
+});
+
 await step('Routes: points at the crosshair, each leg with its bearing, distance, time and least depth; saved, and in and out as GPX', async () => {
   await only(page, 'all');
   await goTo(page, MID.lng, MID.lat, 10);
@@ -2424,6 +2660,43 @@ await step('Backup: waypoints, routes and settings go into one file, and come ba
     await closeSheet(page);
   }
   return `${backup.waypoints.length} waypoint, ${backup.routes.length} route and ${Object.keys(backup.settings).length} settings saved; restoring added only what was new`;
+});
+
+await step('A damaged backup: a place off the globe, a number for a name, a route with no points and bad settings are left out', async () => {
+  const before = await page.evaluate(() => ({ waypoints: window.seabathy.waypoints.list().length, routes: window.seabathy.routes.list().length, units: { ...window.seabathy.units.state } }));
+  const done = await page.evaluate(async () => {
+    const s = window.seabathy;
+    const result = await s.backup.restore({
+      app: 'SeaBathy web app', format: 1,
+      waypoints: [{ lat: 95, lng: 10, name: 'Off the globe' }, null, { lat: -20.25, lng: 149.05, name: 5, desc: 7 }],
+      routes: [{ name: 5, points: 'none' }, null, { name: 7, points: [{ lat: -20.2, lng: 149.0 }, { lat: -20.21, lng: 149.01 }, { lat: 99, lng: 0 }] }],
+      settings: { units: { depth: 'constructor' }, cruiseKnots: 'fast' }
+    }, { withSettings: true });
+    const added = s.waypoints.list().find((w) => Math.abs(w.lat + 20.25) < 1e-9);
+    const route = s.routes.list().at(-1);
+    return {
+      result, offGlobe: s.waypoints.list().some((w) => Math.abs(w.lat) > 90),
+      added: added && { id: added.id, name: added.name, desc: added.desc },
+      route: route && { name: route.name, points: route.points.length },
+      units: await s.db.setting.get('units', null), cruise: await s.db.setting.get('cruiseKnots', null)
+    };
+  });
+  expect(!done.offGlobe && done.result.waypoints === 1 && done.added && typeof done.added.name === 'string' && done.added.desc === '', `after the restore: ${JSON.stringify(done)}`);
+  expect(done.result.routes === 1 && typeof done.route.name === 'string' && done.route.points === 2, `the routes restored: ${JSON.stringify(done.route)}`);
+  expect(done.units?.depth !== 'constructor' && done.cruise !== 'fast', `the bad settings were saved: ${JSON.stringify({ units: done.units, cruise: done.cruise })}`);
+  // Tidied away: the mark and the route.
+  await page.locator(`.wpt[data-id="${done.added.id}"]`).evaluate((node) => node.click());
+  await page.click('#wpt-delete');
+  await page.click('#confirm-yes');
+  await page.waitForFunction((n) => window.seabathy.waypoints.list().length === n, before.waypoints, { timeout: 10000 });
+  await closeSheet(page);
+  await openMenu(page, 'menu-routes');
+  await page.locator('#sheet-body .row').first().click();
+  await page.click('#route-delete');
+  await page.click('#confirm-yes');
+  await page.waitForFunction((n) => window.seabathy.routes.list().length === n, before.routes, { timeout: 10000 });
+  await closeSheet(page);
+  return `1 of 3 waypoints and 1 of 3 routes taken, with their names made text; units and cruise speed left as they were`;
 });
 
 await step('Buoys and beacons (beta): the warning each time, the marks drawn and described, credited, and off again', async () => {

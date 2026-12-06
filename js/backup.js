@@ -9,6 +9,7 @@ import * as db from './db.js';
 import * as waypoints from './waypoints.js';
 import * as routes from './routes.js';
 import * as photos from './photos.js';
+import { DEPTHS, SPEEDS, POSITIONS } from './units.js';
 import { saveFile } from './ui.js';
 
 export const FORMAT = 1;
@@ -67,6 +68,39 @@ export function read(text) {
   return backup;
 }
 
+const own = (table, key) => typeof key === 'string' && Object.prototype.hasOwnProperty.call(table, key);
+const isPlace = (p) => p && typeof p === 'object' && Number.isFinite(p.lat) && Number.isFinite(p.lng) && Math.abs(p.lat) <= 90 && Math.abs(p.lng) <= 180;
+
+/** A backup's routes with anything that isn't a route left out: a damaged or hand-edited file can hold anything. */
+function cleanRoutes(list) {
+  return (Array.isArray(list) ? list : []).filter((r) => r && typeof r === 'object' && Array.isArray(r.points)).map((r) => ({
+    name: typeof r.name === 'string' ? r.name.trim() : '',
+    points: r.points.filter(isPlace).map((p) => ({ lat: p.lat, lng: p.lng, ...(typeof p.name === 'string' && p.name ? { name: p.name.slice(0, 60) } : {}) }))
+  }));
+}
+
+/** A setting from a backup as the app can use it, or undefined to leave this device's as it is. */
+function cleanSetting(name, value) {
+  switch (name) {
+    case 'units': {
+      if (!value || typeof value !== 'object') return undefined;
+      const out = {};
+      if (own(DEPTHS, value.depth)) out.depth = value.depth;
+      if (own(SPEEDS, value.speed)) out.speed = value.speed;
+      if (own(POSITIONS, value.position)) out.position = value.position;
+      return Object.keys(out).length ? out : undefined;
+    }
+    case 'cruiseKnots': {
+      const knots = Number(value);
+      return knots >= 1 && knots <= 80 ? knots : undefined;
+    }
+    case 'shallowMetres': return Number.isFinite(value) ? value : undefined;
+    case 'basemap': case 'customUrl': case 'customCredit': return typeof value === 'string' ? value.slice(0, 2000) : undefined;
+    case 'waypointNames': case 'night': case 'crosshairDepth': return typeof value === 'boolean' ? value : undefined;
+    default: return value;
+  }
+}
+
 /**
  * Adds what a backup holds to what is here: waypoints and routes that are not already here,
  * and, when [withSettings], its settings in place of this device's. Answers what was done.
@@ -82,12 +116,14 @@ export async function restore(backup, { withSettings = false } = {}) {
       return null;
     }
   });
-  const kept = await routes.addAll(Array.isArray(backup.routes) ? backup.routes : []);
+  const kept = await routes.addAll(cleanRoutes(backup.routes));
   let settings = 0;
   if (withSettings && backup.settings && typeof backup.settings === 'object') {
     for (const name of SETTINGS) {
       if (!(name in backup.settings)) continue;
-      await db.setting.set(name, backup.settings[name]);
+      const value = cleanSetting(name, backup.settings[name]);
+      if (value === undefined) continue;
+      await db.setting.set(name, value);
       settings++;
     }
   }

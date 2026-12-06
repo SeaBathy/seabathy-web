@@ -73,6 +73,14 @@ function pen(c) {
       c.fillRect(left, top + i * h, right - left, h + 0.5);
     });
   };
+  // Upright stripes, left to right: a safe-water mark's red and white.
+  const stripes = (left, top, right, bottom, colours) => {
+    const w = (right - left) / colours.length;
+    colours.forEach((colour, i) => {
+      c.fillStyle = colour;
+      c.fillRect(left + i * w, top, w + 0.5, bottom - top);
+    });
+  };
   const topmark = (cat, x, y) => {
     if (cat === 'card_n') { tri(x, y - 7, 4, true, BLK); tri(x, y + 1, 4, true, BLK); }
     else if (cat === 'card_s') { tri(x, y - 7, 4, false, BLK); tri(x, y + 1, 4, false, BLK); }
@@ -90,7 +98,7 @@ function pen(c) {
     } else if (cat === 'port' || cat === 'pref_port') box(x - 4.5, y - 8, x + 4.5, y + 1, RED);
     else if (cat === 'stbd' || cat === 'pref_stbd') tri(x, y - 3, 5.5, true, GREEN);
   };
-  return { outline, tri, ball, box, bands, topmark };
+  return { outline, tri, ball, box, bands, stripes, topmark };
 }
 
 function icon(key) {
@@ -100,7 +108,7 @@ function icon(key) {
   canvas.height = 40 * S;
   const c = canvas.getContext('2d');
   c.scale(S, S);
-  const { outline, tri, ball, box, bands, topmark } = pen(c);
+  const { outline, tri, ball, box, bands, stripes, topmark } = pen(c);
   const x = 17;
   const base = 34;
   if (cat === 'wreck') {
@@ -133,7 +141,7 @@ function icon(key) {
     c.setLineDash([]);
     topmark(cat, x, 25);
   } else if (struct === 'beacon') {
-    bands(x - 2, 15, x + 2, base, BODY[cat] || [GREY]);
+    (cat === 'safe' ? stripes : bands)(x - 2, 15, x + 2, base, BODY[cat] || [GREY]);
     c.beginPath();
     c.rect(x - 2, 15, 4, base - 15);
     outline();
@@ -152,7 +160,8 @@ function icon(key) {
     c.save();
     shape();
     c.clip();
-    bands(x - 9, base - 21, x + 9, base - 1, BODY[cat] || [GREY]);
+    if (cat === 'safe') stripes(x - 9, base - 21, x + 9, base - 1, [RED, '#FFFFFF', RED, '#FFFFFF', RED]);
+    else bands(x - 9, base - 21, x + 9, base - 1, BODY[cat] || [GREY]);
     c.restore();
     shape();
     outline();

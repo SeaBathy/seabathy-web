@@ -24,8 +24,9 @@ export const POSITIONS = {
 export const state = { depth: 'm', speed: 'kn', position: 'ddm' };
 const listeners = new Set();
 
-export const depthUnit = () => DEPTHS[state.depth] || DEPTHS.m;
-export const speedUnit = () => SPEEDS[state.speed] || SPEEDS.kn;
+const own = (table, key) => typeof key === 'string' && Object.prototype.hasOwnProperty.call(table, key);
+export const depthUnit = () => (own(DEPTHS, state.depth) ? DEPTHS[state.depth] : DEPTHS.m);
+export const speedUnit = () => (own(SPEEDS, state.speed) ? SPEEDS[state.speed] : SPEEDS.kn);
 
 /** A depth or a height above the water, from metres (negative under water). */
 export function depthText(metres) {
@@ -110,5 +111,8 @@ export async function set(change) {
 }
 
 export async function start() {
-  Object.assign(state, await setting.get('units', {}));
+  const saved = (await setting.get('units', {})) || {};
+  if (own(DEPTHS, saved.depth)) state.depth = saved.depth;
+  if (own(SPEEDS, saved.speed)) state.speed = saved.speed;
+  if (own(POSITIONS, saved.position)) state.position = saved.position;
 }

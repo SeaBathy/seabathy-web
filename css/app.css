@@ -136,6 +136,8 @@ body.no-crosshair-depth #readout-depth { display: none; }
   font-size: 10px; line-height: 1.3; color: var(--muted);
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; pointer-events: auto;
 }
+/* On a phone the satellite's credit alone takes most of two lines: room for the rest. */
+@media (max-width: 480px) { #credits { -webkit-line-clamp: 4; } }
 body:not(.card-on) #credits { padding-bottom: calc(var(--bottom) + 3px); }
 /* A tool's card says what the hint would. */
 body.card-on #hint { display: none; }
@@ -209,7 +211,7 @@ body.night::after { content: ""; position: fixed; inset: 0; z-index: 1000; point
 .btn-icon svg, .link-icon svg, .wrow-photo svg { display: block; width: 100%; height: 100%; }
 .wrow-photo { width: 13px; height: 13px; margin: 0 0 0 6px; vertical-align: -2px; color: var(--muted); }
 /* While an area is being drawn only the chart, the GPS button and the bar are in play. */
-body.picking #btn-menu, body.picking #btn-add, body.picking #btn-route, body.picking #btn-measure, body.picking #btn-mob,
+body.picking #btn-menu, body.picking #btn-add, body.picking #btn-route, body.picking #btn-measure,
 body.picking #btn-3d, body.picking #crosshair, body.picking #readout-depth, body.picking .maplibregl-ctrl-bottom-right { display: none; }
 body.picking #map { cursor: crosshair; }
 /* A message goes to the top while the foot of the screen is in use: an area being drawn, a tool's card, the drawer. */
@@ -267,6 +269,9 @@ body.card-on .maplibregl-ctrl-bottom-right, body.tool-on .maplibregl-ctrl-bottom
 /* The 3D seabed view: a page of its own in a frame, kept clear of the notch and the home bar.
    Panels, messages and cards of the app still show over it. */
 #view3d-holder { position: fixed; inset: 0; z-index: 15; background: #07111c; }
+/* The man overboard card stays over the 3D view (the chart's own credits stay under it). */
+body.mob-on .foot { z-index: 16; }
+body.mob-on:has(#view3d-holder) #credits, body.mob-on:has(#view3d-holder) #hint { display: none; }
 #view3d {
   position: absolute; border: 0;
   top: var(--top); left: var(--left);

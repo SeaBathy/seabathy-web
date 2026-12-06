@@ -1,5 +1,5 @@
-// High detail in Australian waters when IMAS's composite can't be had (its servers closed on
-// 25 November 2026): the same depths put together on the phone from the sources IMAS built its
+// High detail in Australian waters when IMAS's composite can't be had (its server fails or
+// refuses, as it did for a time from 25 November 2026): the same depths put together on the phone from the sources IMAS built its
 // composite from, all published by Geoscience Australia's AusSeabed:
 //
 // - Geoscience Australia's national 250 m depth model (AusBathyTopo 2026) underneath,
@@ -26,8 +26,10 @@ export function useServer(url) {
 
 export const CREDITS = {
   model: 'Depths: Geoscience Australia, AusBathyTopo depth models and compilations (CC BY 4.0)',
-  survey: 'Depths: AusSeabed surveys, Geoscience Australia and partners (CC BY 4.0)'
+  survey: 'Depths: AusSeabed surveys, © Commonwealth of Australia (Geoscience Australia, Australian Hydrographic Office) and other survey owners (CC BY 4.0)'
 };
+/** The survey credit layers were saved with before 0.4.7: still known as Australian high detail. */
+export const SURVEY_CREDIT_BEFORE = 'Depths: AusSeabed surveys, Geoscience Australia and partners (CC BY 4.0)';
 const WHO = "AusSeabed's server";
 const STORE = "AusSeabed's data store";
 /** At most this many surveys in one box: the finest and newest. */
@@ -210,6 +212,7 @@ export async function build(area, found, plan, net) {
   let step = 0;
   const gave = {};
   let skipped = 0;
+  let surveysSkipped = 0;
 
   // A source much coarser than the grid is drawn curved between its cells, not in flat facets.
   const smoothFor = (piece) => piece.res > grid.cell * 2;
@@ -275,6 +278,7 @@ export async function build(area, found, plan, net) {
         // The national model is the base: without it there is nothing to lay the rest on.
         if (group.id === 'base') throw error;
         skipped++;
+        if (group.id === 'surveys') surveysSkipped++;
         net.skip?.(piece, error);
       }
       step++;
@@ -307,5 +311,6 @@ export async function build(area, found, plan, net) {
   const used = groups.filter((g) => usedBits & g.bit).map((g) => g.id).reverse();
   const credits = [...new Set(used.map((id) => (id === 'surveys' ? CREDITS.survey : CREDITS.model)))];
   const blob = await writeGeoTiff(out, grid, { tick });
-  return { blob, credits, used, gave, skipped, stats: { ...statsOf(out), emptyAfterFill: empty } };
+  // surveysTried and surveysSkipped say how many surveys were wanted and how many couldn't be read.
+  return { blob, credits, used, gave, skipped, surveysTried: found.surveys.length, surveysSkipped, stats: { ...statsOf(out), emptyAfterFill: empty } };
 }

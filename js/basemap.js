@@ -32,7 +32,11 @@ export const SATELLITES = [
     id: 'eox_s2cloudless', label: 'Sentinel-2 satellite', detail: 'Cloud-free picture of the world, 10 m detail',
     url: 'https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2024_3857/default/g/{z}/{y}/{x}.jpg',
     credit: 'EOxCloudless https://cloudless.eox.at by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2024)',
-    maxZoom: 15, canSave: true
+    maxZoom: 15, canSave: true,
+    // EOX's free service asks apps to cache on the device but to spread requests out, not send
+    // big batches. So saves are small, slow and stop to zoom 14, which already shows the
+    // pictures' 10 m detail (zoom 15 is the same picture in four times the tiles).
+    save: { maxZoom: 14, maxTiles: 5000, perSecond: 6, atOnce: 2 }
   },
   { id: 'gibs_true_colour_n20', label: 'Latest true colour (NOAA-20)', detail: "Yesterday or today's pass, about 250 m: water colour, clouds, river plumes", url: gibs('VIIRS_NOAA20_CorrectedReflectance_TrueColor'), credit: GIBS_CREDIT, maxZoom: 9 },
   { id: 'gibs_true_colour_n21', label: 'Latest true colour (NOAA-21)', detail: 'The same from another satellite: try it if clouds hide the first', url: gibs('VIIRS_NOAA21_CorrectedReflectance_TrueColor'), credit: GIBS_CREDIT, maxZoom: 9 }
@@ -99,26 +103,38 @@ function linkName(text) {
 /** The name the saved tiles of the person's own map are kept under. */
 export const customSource = () => `base:${linkName(state.customUrl)}`;
 
+/**
+ * A map tile's bytes from a server's answer, or null where it has none. Anything else throws,
+ * with the status (and how long the server asked to wait, when it said) for offline saves.
+ */
+async function tileFrom(response) {
+  if (response.status === 404 || response.status === 204) return null;
+  // A busy server may send its web page instead of the picture: that is a "slow down", not a tile.
+  const html = response.ok && /text\/html/i.test(response.headers.get('content-type') || '');
+  if (!response.ok || html) {
+    const error = new Error(`The map server answered ${response.status}`);
+    error.status = html ? 429 : response.status;
+    const wait = Number(response.headers.get('retry-after'));
+    if (wait > 0) error.retryAfter = wait;
+    throw error;
+  }
+  return response.arrayBuffer();
+}
+
 /** One tile of the person's own map from its server: bytes, or null where the server has none. */
 export async function fetchCustom(z, x, y, signal) {
-  const response = await fetch(expand(state.customUrl, z, x, y), { signal });
-  if (response.status === 404 || response.status === 204) return null;
-  if (!response.ok) throw new Error(`The map server answered ${response.status}`);
-  return response.arrayBuffer();
+  return tileFrom(await fetch(expand(state.customUrl, z, x, y), { signal }));
 }
 
 /** One satellite tile from its server: bytes, or null where the server has none. */
 export async function fetchSatellite(preset, z, x, y, signal) {
-  const response = await fetch(expand(preset.url, z, x, y), { signal });
-  if (response.status === 404 || response.status === 204) return null;
-  if (!response.ok) throw new Error(`The map server answered ${response.status}`);
-  return response.arrayBuffer();
+  return tileFrom(await fetch(expand(preset.url, z, x, y), { signal }));
 }
 
 /** A tile of the person's own map as the chart is given it: a saved one first, then its server; null when neither has it. */
 export async function customTile(z, x, y, signal) {
   if (!state.customUrl) return null;
-  if (offline.hasSaved(customSource())) {
+  if (!noOffline(state.customUrl) && offline.hasSaved(customSource())) {
     const saved = await db.getTile(customSource(), z, x, y);
     if (saved) return saved;
   }
@@ -194,7 +210,7 @@ export function rebuild() {
   const custom = chosen.id === 'custom' ? state.customUrl : null;
   const online = Boolean(chosen.style || chosen.url || custom);
   // The person's own map still shows with no signal where an area of it was saved.
-  const kept = Boolean(custom) && offline.hasSaved(customSource());
+  const kept = Boolean(custom) && !noOffline(custom) && offline.hasSaved(customSource());
   if (online && !navigator.onLine && !kept) {
     fallback = true;
     hooks.message('No internet: showing your own layers. The online basemap comes back when you connect.');
@@ -307,12 +323,31 @@ export function refreshCredits() {
   document.getElementById('credits').textContent = ['Not for navigation', ...creditParts()].join(' • ');
 }
 
+/**
+ * Areas of an OpenStreetMap or OpenTopoMap link saved by versions 0.3.9 to 0.4.5, before those
+ * servers were left out of offline saves: their rules don't allow offline use, so they go.
+ */
+async function dropForbidden() {
+  const links = new Set([state.customUrl, ...state.savedMaps.map((m) => m.url)].filter((url) => url && noOffline(url)));
+  let dropped = 0;
+  for (const url of links) {
+    const source = `base:${linkName(url)}`;
+    if (!offline.hasSaved(source)) continue;
+    await offline.removeSource(source);
+    dropped++;
+  }
+  if (dropped) hooks.message("Saved areas of an OpenStreetMap or OpenTopoMap link were deleted: those servers don't allow offline use. The map still shows when you're connected.");
+}
+
 export async function start(theMap, theHooks) {
   map = theMap;
   hooks = { ...hooks, ...theHooks };
   state.basemap = await db.setting.get('basemap', 'dark');
   state.customUrl = await db.setting.get('customUrl', '');
   state.customCredit = await db.setting.get('customCredit', '');
+  // Only a working link and a short credit, whatever a restored backup held.
+  if (typeof state.customUrl !== 'string' || linkError(state.customUrl)) state.customUrl = '';
+  state.customCredit = typeof state.customCredit === 'string' ? state.customCredit.slice(0, 160) : '';
   const saved = await db.setting.get('savedMaps', null);
   // Before the list existed there was one link: it becomes the first saved map.
   if (saved === null) await keepSaved(state.customUrl ? [{ name: defaultName(state.customUrl), url: state.customUrl, credit: state.customCredit }] : []);
@@ -320,6 +355,7 @@ export async function start(theMap, theHooks) {
   const sat = await db.setting.get('satellite', null);
   if (sat) Object.assign(state, { satOn: Boolean(sat.on), satId: satelliteById(sat.id).id, satOpacity: Number(sat.opacity) || 0.6 });
   if (state.basemap === 'custom' && !state.customUrl) state.basemap = 'dark';
+  await dropForbidden();
 
   handle('s', async (id, z, x, y, signal) => {
     const preset = SATELLITES.find((s) => s.id === id);

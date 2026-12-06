@@ -5,17 +5,21 @@ import { setting } from './db.js';
 import * as updates from './updates.js';
 import { add, button, card, closeSheet, confirmCard, el, openSheet, refreshSheet, topSheet, heading, note, row, toast, toggle } from './ui.js';
 
-export const VERSION = '0.4.6';
+export const VERSION = '0.4.7';
 /** Raise when the wording changes in a way people should agree to again. */
-const TERMS_VERSION = 1;
+const TERMS_VERSION = 2;
 const TERMS_URL = 'https://seabathy.com/terms';
 const PRIVACY_URL = 'https://seabathy.com/privacy';
 const SUMMARY = 'SeaBathy is not a nautical chart and must not be used for navigation.';
 const POINTS = [
   'Depths and maps come from free public data and from the files you load. They can be wrong, missing or out of date.',
   "The boat's position and your waypoints are aids only. Keep a proper lookout and use official charts, notices to mariners and your own judgement.",
+  'Marine park zones change. They are a guide: the official zoning map and rules are the law.',
+  'The man overboard and no-take warnings can fail, and they stop when the screen locks or another app is in front.',
+  'Fishing rules change. Check the current rules before you fish.',
+  'Many wrecks are protected under the Underwater Cultural Heritage Act 2018.',
   'In an emergency, call for help first: VHF channel 16, 000, or your EPIRB.',
-  'SeaBathy is free software, given as is, with no warranty. You use it at your own risk.'
+  'SeaBathy is free software, given as is, with no warranty, to the extent the law allows. Nothing here takes away your rights under the Australian Consumer Law. You use it at your own risk.'
 ];
 
 /** Opened from the Home Screen as its own app, not in a browser tab. */
@@ -137,7 +141,7 @@ function openLicence(title, file) {
 function openLicences() {
   openSheet('Licences', (body) => {
     add(body,
-      note('SeaBathy is free software: you may use it, share it and change it under the GNU General Public License, version 3. It comes with no warranty.'),
+      note('SeaBathy is free software: you may use it, share it and change it under the GNU General Public License, version 3. It comes with no warranty, to the extent the law allows. Nothing here takes away your rights under the Australian Consumer Law.'),
       LICENCES.map(([title, detail, file]) => row(title, detail, () => openLicence(title, file))),
       note('Online maps and depths come from their own servers, and their makers are credited under Credits in About. The app itself carries a few small data files (marine park zones, reef and island names, boat ramps, buoys and beacons), credited there too.'));
   });
@@ -188,19 +192,19 @@ export function openAbout() {
       canInstall() ? row('Install SeaBathy', 'One tap where the browser allows it, and the steps for every other browser', openInstall, { id: 'about-install' }) : null,
       heading('GETTING DEPTHS'),
       note('Layers, Get seabed depths: draw a box on the chart over the water you want, and the app downloads free depths for it and keeps them on the phone. They work with no signal, and the 3D button flies you over them.'),
-      note('Where it is published you can choose High detail. In Australian waters it is the IMAS composite, 10 m on the shelf, sent by IMAS\'s own server: a box up to about 30 km square comes at the full 10 m, a bigger one coarser. When IMAS\'s server isn\'t sending depths (it has been closed since 25 November 2026), the phone puts the same depths together from AusSeabed instead: Geoscience Australia\'s depth models with the AusSeabed surveys on top, the sources IMAS made its composite from. Outside Australia: the USA (NOAA\'s coastal models, about 3 m on most coasts), Canada (Canadian Hydrographic Service surveys), New Zealand (LINZ coastal lidar, near shore), the Pacific islands (Digital Earth Pacific\'s satellite estimate of the reef shallows) and Europe (EMODnet, about 115 m). There the phone puts the finer depths over the worldwide ones, which fill whatever they don\'t cover, and the line under the box says where it is and what it will get. Anywhere else, and as the other choice, the depths are the worldwide GMRT model.'),
+      note('Where it is published you can choose High detail. In Australian waters it is the IMAS composite, 10 m on the shelf, sent by IMAS\'s own server: a box up to about 30 km square comes at the full 10 m, a bigger one coarser. When IMAS\'s server fails or refuses, the phone puts the same depths together from AusSeabed instead: Geoscience Australia\'s depth models with the AusSeabed surveys on top, the sources IMAS made its composite from. Outside Australia: the USA (NOAA\'s coastal models, about 3 m on most coasts), Canada (Canadian Hydrographic Service surveys), New Zealand (LINZ coastal lidar, near shore), the Pacific islands (Digital Earth Pacific\'s satellite estimate of the reef shallows) and Europe (EMODnet, about 115 m). There the phone puts the finer depths over the worldwide ones, which fill whatever they don\'t cover, and the line under the box says where it is and what it will get. Anywhere else, and as the other choice, the depths are the worldwide GMRT model.'),
       note('Your own files load too: GeoTIFF depth surveys (.tif), and PMTiles charts (.pmtiles) with depth shapes, contour lines or chart pictures. Copy them to the Files app, then Settings, Depths, Load GeoTIFF or PMTiles file.'),
       note('An MBTiles file must be converted first, on a computer: pmtiles convert chart.mbtiles chart.pmtiles (the free "pmtiles" tool from Protomaps).'),
       heading('PRIVACY'),
       note('Your position, waypoints and charts stay on this phone. The app talks only to: the map servers of the maps you turn on; the depth servers when you download depths (GMRT; for high detail IMAS or AusSeabed, NOAA, the Canadian Hydrographic Service, EMODnet, LINZ or Digital Earth Pacific, depending on where the box is); its own web address, to look for a newer version of itself; and any web address you add yourself. They see the usual things a web request shows (your internet address and the area of map asked for). A survey in an unusual map projection makes the app ask epsg.io once for that projection\'s definition.'),
       row('Privacy policy', PRIVACY_URL, () => window.open(PRIVACY_URL, '_blank', 'noopener')),
       heading('CREDITS'),
-      note('High-detail depths, Australia: Flukes, E. (2026). Multi-resolution bathymetry composite surface for Australian waters (EEZ) [Dataset]. Institute for Marine and Antarctic Studies. https://doi.org/10.25959/Y9VF-V723. Licence: CC BY 4.0. Not to be used for navigation. While IMAS\'s server is closed: Geoscience Australia, AusBathyTopo depth models, and AusSeabed surveys (Geoscience Australia and partners), CC BY 4.0.'),
+      note('High-detail depths, Australia: Flukes, E. (2026). Multi-resolution bathymetry composite surface for Australian waters (EEZ) [Dataset]. Institute for Marine and Antarctic Studies. https://doi.org/10.25959/Y9VF-V723. Licence: CC BY 4.0. Not to be used for navigation. When IMAS\'s server fails or refuses: Geoscience Australia, AusBathyTopo depth models, and AusSeabed surveys, © Commonwealth of Australia (Geoscience Australia, Australian Hydrographic Office) and other survey owners, CC BY 4.0.'),
       note('High-detail depths, USA: NOAA National Centers for Environmental Information, coastal digital elevation models. US public domain. Not to be used for navigation.'),
       note('High-detail depths, Canada: Canadian Hydrographic Service, NONNA-10 bathymetric data. Contains information licensed under the Open Government Licence - Canada. Not for navigation.'),
       note('High-detail depths, Europe: EMODnet Bathymetry Consortium (2024), EMODnet Digital Bathymetry (DTM 2024). CC BY 4.0.'),
       note('High-detail depths, New Zealand: Toitū Te Whenua Land Information New Zealand, New Zealand Coastal LiDAR 1m DEM. CC BY 4.0.'),
-      note('High-detail depths, Pacific islands (an estimate from satellite pictures): Digital Earth Pacific, Pacific Community (SPC), satellite-derived bathymetry. CC BY 4.0.'),
+      note('High-detail depths, Pacific islands (an estimate from satellite pictures): Digital Earth Pacific, Pacific Community (SPC), satellite-derived bathymetry. CC BY 4.0. Contains modified Copernicus Sentinel data 2024 (ESA).'),
       note('Worldwide depths: GMRT, the Global Multi-Resolution Topography synthesis (Ryan et al. 2009), CC BY 4.0. Not to be used for navigation.'),
       note('SeaBathy shows them all resampled to the screen and coloured; outside Australia it puts the high-detail depths over the worldwide ones in one layer, and a bigger area comes as a coarser grid. Their makers do not endorse SeaBathy.'),
       note('Marine park zones, from each authority\'s own zoning (all CC BY): Australian Marine Parks, DCCEEW; Great Barrier Reef Marine Park Authority; Queensland Government; NSW Department of Primary Industries (Fisheries); SA Department for Environment and Water; WA Department of Primary Industries and Regional Development; and CAPAD 2024, DCCEEW. A guide only: the official zoning map and rules for each park are the law.'),

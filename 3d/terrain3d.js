@@ -301,6 +301,16 @@ if (uShallow > 0.0 && vElev <= 0.0 && vElev > -uShallow) {
   float across = fract((gl_FragCoord.x + gl_FragCoord.y) / uStripe);
   if (across < 0.375) diffuseColor.rgb = vec3(0.90, 0.08, 0.12);
   else if (across < 0.5) diffuseColor.rgb = vec3(1.0);
+}
+if (uShallow > 0.0) {
+  // A solid red line where the seabed crosses either limit of the marked water (the depth
+  // picked, and the surface), so a shoal too small to catch a stripe still has a red ring.
+  // About two screen points wide however sharply the view is drawn: uStripe / 8 is the drawn
+  // pixels to a screen point. Nothing on a level seabed lying right at a limit, where there
+  // is no crossing to draw.
+  float perPixel = fwidth(vElev);
+  float fromLimit = min(abs(vElev), abs(vElev + uShallow));
+  if (perPixel > 1e-6 && fromLimit < perPixel * uStripe / 8.0) diffuseColor.rgb = vec3(0.90, 0.08, 0.12);
 }`);
     };
 

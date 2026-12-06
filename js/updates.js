@@ -14,6 +14,8 @@ const LOOK_EVERY_MS = 6 * 3600 * 1000;
 /** Back from this long in the background, switching to a fetched version disturbs nobody. */
 const AWAY_MS = 60 * 1000;
 const SWITCH_WAIT_MS = 6000;
+/** While another window's update waits to be loaded here, how often to look for a quiet moment. */
+const RELOAD_LOOK_MS = 10000;
 
 let registration = null;
 /** A newer version, fetched and waiting to be used. */
@@ -21,6 +23,10 @@ let waiting = null;
 let waitingVersion = null;
 let controlled = false;
 let reloading = false;
+/** This window asked for the switch: it loads again as soon as the new version takes over. */
+let asked = false;
+/** Another window switched versions while something here was in use: loaded again when it is quiet. */
+let pendingReload = false;
 let lastLook = 0;
 let hiddenAt = 0;
 /** True when nothing would be lost or interrupted by loading the page again. */
@@ -50,6 +56,7 @@ const waitingName = () => (waitingVersion ? `Version ${waitingVersion}` : 'A new
 
 /** The bar at the top: shown while a version waits for a tap. */
 async function present() {
+  if (pendingReload) return;
   const bar = $('#update');
   if (!waiting || (await mode()) === 'auto') {
     bar.hidden = true;
@@ -66,13 +73,18 @@ async function present() {
  */
 function switchTo(worker) {
   return new Promise((resolve) => {
+    asked = true;
     try {
       worker.postMessage('skipWaiting');
     } catch {
+      asked = false;
       resolve(false);
       return;
     }
-    setTimeout(() => resolve(false), SWITCH_WAIT_MS);
+    setTimeout(() => {
+      asked = false;
+      resolve(false);
+    }, SWITCH_WAIT_MS);
   });
 }
 
@@ -98,9 +110,38 @@ async function look() {
   await registration?.update().catch(() => {});
 }
 
+function reloadNow() {
+  if (reloading) return;
+  reloading = true;
+  location.reload();
+}
+
+/** Loads the page again for a version another window switched to, once nothing here is in use. */
+function reloadWhenQuiet() {
+  if (pendingReload && quiet()) reloadNow();
+}
+
+/**
+ * Another window took a newer version while this one has something going (man overboard, the
+ * GPS, a panel open): it keeps running and says so, and loads again at the first quiet moment.
+ */
+function holdReload() {
+  if (pendingReload) return;
+  pendingReload = true;
+  const bar = $('#update');
+  bar.textContent = 'SeaBathy was updated in another window. Tap to reload.';
+  bar.onclick = reloadNow;
+  bar.hidden = false;
+  setInterval(reloadWhenQuiet, RELOAD_LOOK_MS);
+}
+
 async function onVisibility() {
   if (document.visibilityState === 'hidden') {
     hiddenAt = Date.now();
+    return;
+  }
+  if (pendingReload) {
+    reloadWhenQuiet();
     return;
   }
   const away = hiddenAt ? Date.now() - hiddenAt : 0;
@@ -143,9 +184,9 @@ export async function start(isQuiet) {
       controlled = true;
       return;
     }
-    if (reloading) return;
-    reloading = true;
-    location.reload();
+    // A switch asked for in another window reaches this one too: nothing in use here is cut off.
+    if (asked || quiet()) reloadNow();
+    else holdReload();
   });
   if (controlled && (await mode()) === 'auto') {
     const earlier = await within(navigator.serviceWorker.getRegistration(), 1500);

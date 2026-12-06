@@ -10,6 +10,19 @@ export const MAX_TILES = 15000;
 const PER_SECOND = 20;
 const AT_ONCE = 6;
 const BATCH = 24;
+/** Slow-downs (429, 503) or refusals (401, 403) in a row before a save stops. */
+const GIVE_UP_AFTER = 3;
+/** Tiles in a row that failed every try (no signal, server down) before a save stops. */
+const FAILS_IN_A_ROW = 20;
+const MIN_PAUSE_MS = 5000;
+const MAX_PAUSE_MS = 120000;
+
+/** Why a save stopped part-way: the server stopped serving, or the signal went. */
+const STOPS = {
+  busy: "The map's server asked SeaBathy to slow down, so the save stopped.",
+  refused: "The map's server refused the save, so it stopped.",
+  lost: 'The connection was lost, so the save stopped.'
+};
 
 const packs = [];
 const saved = new Set();
@@ -50,20 +63,34 @@ export async function sampleSize(fetchTile, bounds, minZoom, maxZoom, signal) {
 
 /**
  * Saves every tile of [bounds] between the zooms. [fetchTile](z, x, y, signal) answers with the
- * tile's bytes or null. Resolves with the saved area's record, with how many tiles failed.
+ * tile's bytes or null, or throws (with the HTTP status as error.status, and error.retryAfter in
+ * seconds when the server gave one). Tiles an earlier save of the same map already holds are not
+ * fetched again. [perSecond] and [atOnce] set the pace, [maxTiles] the most this save may hold.
+ *
+ * Resolves with the saved area's record, with how many tiles failed. When the server keeps
+ * asking to slow down or refuses, or the connection is lost, the save stops and what it got is
+ * kept: the record then has [stopped], the reason to show. Cancelled or out of space, what this
+ * save wrote is taken out again and it rejects.
  */
-export async function download({ source, label, bounds, minZoom, maxZoom, fetchTile, onProgress, signal }) {
+export async function download({ source, label, bounds, minZoom, maxZoom, fetchTile, onProgress, signal, perSecond = PER_SECOND, atOnce = AT_ONCE, maxTiles = MAX_TILES }) {
   const total = countTiles(bounds, minZoom, maxZoom);
-  if (total > MAX_TILES) throw new Error(`That is ${total.toLocaleString()} tiles: save a smaller area or less detail.`);
+  if (total > maxTiles) throw new Error(`That is ${total.toLocaleString()} tiles: save a smaller area or less detail (the most for this map is ${maxTiles.toLocaleString()}).`);
   const tiles = tilesIn(bounds, minZoom, maxZoom);
+  const check = saved.has(source);
   const written = [];
   let batch = [];
   let done = 0;
   let stored = 0;
   let bytes = 0;
   let failed = 0;
+  let gap = 1000 / perSecond;
   let nextAt = performance.now();
+  let pausedUntil = 0;
+  let throttles = 0;
+  let refusals = 0;
+  let failsInARow = 0;
   let stop = null;
+  let stopped = null;
 
   const flush = async () => {
     if (!batch.length) return;
@@ -73,24 +100,65 @@ export async function download({ source, label, bounds, minZoom, maxZoom, fetchT
     for (const [key] of out) written.push(key);
   };
 
+  /** Waits for this request's turn: the pace, and any pause the server asked for. */
+  const turn = async () => {
+    const now = performance.now();
+    const start = Math.max(now, nextAt, pausedUntil);
+    nextAt = start + gap;
+    if (start > now) await sleep(start - now);
+  };
+
+  /** 429 or 503: everyone pauses as long as asked (or 5, 10, 20 … s) and the pace halves. */
+  const slowDown = (retryAfter) => {
+    // Answers to requests sent before an earlier pause began don't count again.
+    if (performance.now() < pausedUntil) return;
+    throttles++;
+    const pause = Math.min(MAX_PAUSE_MS, Math.max(MIN_PAUSE_MS, retryAfter > 0 ? retryAfter * 1000 : MIN_PAUSE_MS * 2 ** (throttles - 1)));
+    pausedUntil = Math.max(pausedUntil, performance.now() + pause);
+    gap = Math.min(1000, gap * 2);
+    if (throttles >= GIVE_UP_AFTER) stopped = stopped || 'busy';
+  };
+
   const worker = async () => {
-    while (!signal?.aborted && !stop) {
+    while (!signal?.aborted && !stop && !stopped) {
       const next = tiles.next();
       if (next.done) return;
       const [z, x, y] = next.value;
-      const now = performance.now();
-      const wait = nextAt - now;
-      nextAt = Math.max(now, nextAt) + 1000 / PER_SECOND;
-      if (wait > 0) await sleep(wait);
+      if (check && (await db.hasTile(source, z, x, y))) {
+        // Already saved by an earlier save of this map: only the gaps are fetched.
+        stored++;
+        done++;
+        onProgress?.(done, total, bytes);
+        continue;
+      }
       let data = null;
-      for (let attempt = 0; attempt < 3 && !signal?.aborted; attempt++) {
+      let got = false;
+      for (let attempt = 0; attempt < 3 && !signal?.aborted && !stopped; attempt++) {
+        await turn();
+        if (signal?.aborted || stopped) break;
         try {
           data = await fetchTile(z, x, y, signal);
+          got = true;
+          throttles = 0;
+          refusals = 0;
+          failsInARow = 0;
           break;
-        } catch {
-          if (attempt === 2) failed++;
-          else await sleep(600 * (attempt + 1));
+        } catch (error) {
+          if (signal?.aborted) break;
+          const status = error?.status;
+          if (status === 429 || status === 503) {
+            slowDown(error.retryAfter);
+          } else if (status === 401 || status === 403) {
+            if (++refusals >= GIVE_UP_AFTER) stopped = stopped || 'refused';
+            break;
+          } else if (attempt < 2) {
+            await sleep(600 * (attempt + 1));
+          }
         }
+      }
+      if (!got && !signal?.aborted) {
+        failed++;
+        if (!stopped && (++failsInARow >= FAILS_IN_A_ROW || !navigator.onLine)) stopped = 'lost';
       }
       if (data?.byteLength) {
         const buffer = data instanceof ArrayBuffer ? data : data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
@@ -102,19 +170,19 @@ export async function download({ source, label, bounds, minZoom, maxZoom, fetchT
       try {
         if (batch.length >= BATCH) await flush();
       } catch (error) {
-        stop = error;
+        stop = error || new Error('The save failed');
         return;
       }
       onProgress?.(done, total, bytes);
     }
   };
 
-  await Promise.all(Array.from({ length: AT_ONCE }, worker));
+  await Promise.all(Array.from({ length: Math.max(1, atOnce) }, worker));
   if (!stop && !signal?.aborted) {
     try {
       await flush();
     } catch (error) {
-      stop = error;
+      stop = error || new Error('The save failed');
     }
   }
   if (stop || signal?.aborted) {
@@ -129,14 +197,29 @@ export async function download({ source, label, bounds, minZoom, maxZoom, fetchT
     if (stop) throw stop;
     throw new Error('Cancelled');
   }
+  // A save the server or the connection stopped keeps what it got; the tiles never asked for count as failed.
+  if (stopped) failed += total - done;
+  if (stopped && !stored) {
+    const error = new Error(`${STOPS[stopped]} Nothing was saved. Try again later.`);
+    error.stopped = true;
+    throw error;
+  }
+  // Saving the same area again fills in its gaps: the new record takes the old one's place.
+  const same = packs.filter((p) => p.source === source && p.minZoom === minZoom && p.maxZoom === maxZoom &&
+    p.bounds.every((v, i) => Math.abs(v - bounds[i]) < 1e-9));
+  for (const old of same) bytes += old.bytes || 0;
   const pack = {
     id: `${Date.now()}-${Math.random().toString(16).slice(2, 8)}`,
     source, label, bounds, minZoom, maxZoom, tiles: stored, bytes, failed, created: Date.now()
   };
   await db.put('packs', pack);
+  for (const old of same) {
+    await db.remove('packs', old.id);
+    packs.splice(packs.indexOf(old), 1);
+  }
   packs.push(pack);
   refresh();
-  return pack;
+  return stopped ? { ...pack, stopped: `${STOPS[stopped]} Save the area again later to fill in the rest.` } : pack;
 }
 
 /** Deletes a saved area. Tiles another saved area of the same map also covers are kept. */

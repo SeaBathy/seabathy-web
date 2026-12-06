@@ -294,7 +294,7 @@ async function fetchAndKeep(title, noData, work, instead = null) {
   const letSleep = await holdScreenOn();
   let next = null;
   try {
-    const { file, credit } = await work(progress);
+    const { file, credit, partial = null, replaces = null } = await work(progress);
     let chart;
     try {
       // Its values are heights: negative under water, positive on land, whatever the area holds.
@@ -303,6 +303,13 @@ async function fetchAndKeep(title, noData, work, instead = null) {
       // A file that arrived whole but holds nothing: open sea beyond the data, or all land.
       throw /no data/i.test(error.message || '') ? new Told(noData) : error;
     }
+    if (partial) {
+      // Marked, so asking for the same area again gets it afresh instead of showing this one.
+      chart.partial = true;
+      await charts.restyle(chart);
+    }
+    // A layer of the same area that was missing parts gives way to this one.
+    if (replaces && charts.list().includes(replaces)) await charts.remove(replaces).catch(() => {});
     progress.close();
     // Asking the browser to keep the data must not hold this up: some browsers ask the person.
     files.keep().catch(() => {});
@@ -310,7 +317,7 @@ async function fetchAndKeep(title, noData, work, instead = null) {
     charts.flyTo(chart);
     toast(chart.session
       ? "The depths are loaded, but this browser can't keep files: they stay only until the app closes."
-      : 'The depths are saved on this phone. Tap 3D to fly over them.', 7000);
+      : partial || 'The depths are saved on this phone. Tap 3D to fly over them.', partial ? 10000 : 7000);
   } catch (error) {
     progress.close();
     if (progress.signal.aborted || files.isCancel(error) || error?.name === 'AbortError') {
@@ -359,7 +366,7 @@ function alreadyHeld(area, credit) {
   const same = typeof credit === 'function' ? credit : (attribution) => attribution === credit;
   const span = Math.max(area.north - area.south, area.east - area.west);
   return charts.list().find((c) => {
-    if (!same(c.attribution || '')) return false;
+    if (c.partial || !same(c.attribution || '')) return false;
     const [west, south, east, north] = c.bounds;
     const held = Math.max(north - south, east - west);
     const slack = held * 0.02;
@@ -407,11 +414,14 @@ const worldwideInstead = (area) => ({
 });
 
 /** A layer of Australian high detail: IMAS's composite, or the same sources put together from AusSeabed. */
-const australianHighDetail = (attribution) => attribution === HIGH_DETAIL_CREDIT || attribution.includes(australia.CREDITS.model) || attribution.includes(australia.CREDITS.survey);
+const australianHighDetail = (attribution) => attribution === HIGH_DETAIL_CREDIT || attribution.includes(australia.CREDITS.model) ||
+  attribution.includes(australia.CREDITS.survey) || attribution.includes(australia.SURVEY_CREDIT_BEFORE);
 
 async function getHighDetail(area, plan) {
   const name = seabedName(area, 'High detail');
-  const held = charts.list().find((x) => x.name === name) || alreadyHeld(area, australianHighDetail);
+  // A layer some AusSeabed surveys were missing from is got again, and replaced, when asked for.
+  const held = charts.list().find((x) => x.name === name && !x.partial) || alreadyHeld(area, australianHighDetail);
+  const stale = held ? null : charts.list().find((x) => x.name === name && x.partial) || null;
   if (held) {
     await goTo(held);
     return;
@@ -433,8 +443,8 @@ async function getHighDetail(area, plan) {
       if (progress.signal.aborted || !(error instanceof Told) || !navigator.onLine) throw error;
       imasFailed = error;
     }
-    // IMAS's servers closed on 25 November 2026: the same sources its composite was made from,
-    // put together here from AusSeabed.
+    // IMAS's server failed or refused (it was closed for a time from 25 November 2026): the same
+    // sources its composite was made from, put together here from AusSeabed.
     progress.set(0, "IMAS's server isn't sending depths, so they are being put together from AusSeabed instead…");
     try {
       const net = downloadNet(progress, await libraries());
@@ -442,7 +452,16 @@ async function getHighDetail(area, plan) {
       const aplan = australia.planFor(area, found, HIGH_DETAIL_CELLS);
       if (!aplan) throw new Told('AusSeabed has no depths in this box.');
       const made = await australia.build(area, found, aplan, net);
-      return { file: new File([made.blob], `${name}.tif`, { type: 'image/tiff' }), credit: made.credits.join(' • ') };
+      const tried = made.surveysTried || 0;
+      const missed = made.surveysSkipped || 0;
+      // Not one survey could be read: that is the coarse model alone, not high detail.
+      if (tried > 0 && missed >= tried) {
+        throw new Told(`AusSeabed's data store didn't send any of the ${tried === 1 ? 'survey' : `${tried} surveys`} in this box just now. Try again later.`);
+      }
+      const partial = missed > 0
+        ? `The depths are saved, but ${missed} of ${tried} AusSeabed surveys couldn't be read just now, so the coarser depth model shows in their place. Get High detail here again later to fill them in.`
+        : null;
+      return { file: new File([made.blob], `${name}.tif`, { type: 'image/tiff' }), credit: made.credits.join(' • '), partial, replaces: stale };
     } catch (error) {
       if (progress.signal.aborted || error?.name === 'AbortError') throw error;
       const why = error instanceof Told || error instanceof overseas.NothingHere ? error.message : `${error?.message || error}`;
@@ -456,7 +475,7 @@ async function getHighDetail(area, plan) {
 
 const NO_HIGH_DETAIL = 'No high-detail depths here. Cancel and choose Worldwide.';
 /** The finer sources' credits: a layer holding any of them is high detail from outside Australia. */
-const OVERSEAS_CREDITS = Object.entries(overseas.SOURCES).filter(([id]) => id !== 'gmrt').map(([, s]) => s.credit);
+const OVERSEAS_CREDITS = Object.entries(overseas.SOURCES).filter(([id]) => id !== 'gmrt').flatMap(([, s]) => [s.credit, s.before].filter(Boolean));
 
 /** A fetch that gives up after [ms], for the quick questions asked while the box is drawn. */
 async function quickFetch(url, ms = 20000) {
@@ -570,6 +589,22 @@ async function getOverseas(area, surveyed) {
   });
 }
 
+/** True when a box drawn on the chart crosses the 180° line, where only the part on its middle's side downloads. */
+export function crossesDateLine(box) {
+  const middle = (box.west + box.east) / 2;
+  const shift = (((middle + 540) % 360) - 180) - middle;
+  return box.west + shift < -MAX_LNG || box.east + shift > MAX_LNG;
+}
+
+const DATE_LINE_NOTE = 'This box crosses 180°: only the part on the side of its middle downloads. Draw it on one side to choose which.';
+
+/** What the box's line says, with the note about the 180° line first when the box crosses it. */
+function withDateLine(drawn, said) {
+  if (!crossesDateLine(drawn)) return said;
+  if (said && typeof said === 'object') return said.text ? { ...said, text: `${DATE_LINE_NOTE} ${said.text}` } : said;
+  return `${DATE_LINE_NOTE} ${said}`;
+}
+
 /** The area a box drawn on the chart asks for; never smaller than [minSpan] degrees each way. */
 const areaOfBox = (box, minSpan) =>
   seabedArea(box.south, box.west, box.north, box.east, (box.south + box.north) / 2, (box.west + box.east) / 2, minSpan);
@@ -578,7 +613,7 @@ const areaOfBox = (box, minSpan) =>
 async function pickWorldwide(map) {
   const box = await pickArea(map, {
     title: 'SEABED DEPTHS', maxKm: MAX_SPAN_KM, maxDegrees: MAX_SPAN_DEG,
-    describe: () => 'From GMRT. The size depends on the box: far less for a small one, 55 MB at the very most.'
+    describe: (drawn) => withDateLine(drawn, 'From GMRT. The size depends on the box: far less for a small one, 55 MB at the very most.')
   });
   if (box) await getWorldwide(areaOfBox(box));
 }
@@ -600,26 +635,28 @@ async function pickHighDetail(map) {
     return surveys.get(key);
   };
   let latest = 0;
+  /** The line under the box: where it is, what it will get and the size. */
+  const describeHighDetail = async (drawn) => {
+    const area = areaOf(drawn);
+    if (overseas.inAustralia(area)) {
+      const plan = highDetailPlan(area, forward);
+      return plan.scale < 1
+        ? `Australia: about ${detailText(plan.detail)} detail, ${files.formatBytes(plan.bytes)}. A smaller box comes at the full 10 m.`
+        : `Australia: the full 10 m detail, about ${files.formatBytes(plan.bytes)}.`;
+    }
+    if (!overseas.sourcesFor(area).length) return { text: NO_HIGH_DETAIL, ok: false };
+    // The servers are asked once the box has stopped changing.
+    const mine = ++latest;
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    if (mine !== latest) return { text: '', ok: false };
+    const found = await surveyOf(area);
+    const plan = overseas.planFor(area, found.found, HIGH_DETAIL_CELLS);
+    if (!plan) return { text: `${found.place}: no high-detail depths in this box. Cancel and choose Worldwide.`, ok: false };
+    return overseas.describe(found.place, found.found, plan, files.formatBytes);
+  };
   const box = await pickArea(map, {
     title: 'HIGH-DETAIL DEPTHS', maxKm: HIGH_DETAIL_SPAN_KM,
-    describe: async (drawn) => {
-      const area = areaOf(drawn);
-      if (overseas.inAustralia(area)) {
-        const plan = highDetailPlan(area, forward);
-        return plan.scale < 1
-          ? `Australia: about ${detailText(plan.detail)} detail, ${files.formatBytes(plan.bytes)}. A smaller box comes at the full 10 m.`
-          : `Australia: the full 10 m detail, about ${files.formatBytes(plan.bytes)}.`;
-      }
-      if (!overseas.sourcesFor(area).length) return { text: NO_HIGH_DETAIL, ok: false };
-      // The servers are asked once the box has stopped changing.
-      const mine = ++latest;
-      await new Promise((resolve) => setTimeout(resolve, 350));
-      if (mine !== latest) return { text: '', ok: false };
-      const found = await surveyOf(area);
-      const plan = overseas.planFor(area, found.found, HIGH_DETAIL_CELLS);
-      if (!plan) return { text: `${found.place}: no high-detail depths in this box. Cancel and choose Worldwide.`, ok: false };
-      return overseas.describe(found.place, found.found, plan, files.formatBytes);
-    }
+    describe: async (drawn) => withDateLine(drawn, await describeHighDetail(drawn))
   });
   if (!box) return;
   const area = areaOf(box);

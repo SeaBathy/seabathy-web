@@ -178,10 +178,30 @@ export function slopeDegrees(values, cols, rows, cellX, cellY) {
   return out;
 }
 
+/** True for water (at or below the surface) shallower than [shallow] metres. */
+const isShallow = (v, shallow) => v <= 0 && v > -shallow;
+
+/**
+ * True where the shallow cell at [c], [r] is on the rim of its patch: one of the eight cells
+ * round it is deeper water, dry ground or has no depth. Past the grid's edge counts as shallow,
+ * since a map tile carries on into the next one. As the Android app's ShallowWater.isRim.
+ */
+export function onShallowRim(values, cols, rows, c, r, shallow) {
+  for (let y = r - 1; y <= r + 1; y++) {
+    if (y < 0 || y >= rows) continue;
+    for (let x = c - 1; x <= c + 1; x++) {
+      if (x < 0 || x >= cols || (x === c && y === r)) continue;
+      if (!isShallow(values[y * cols + x], shallow)) return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Colours for a grid of depths (north-up rows), as RGBA bytes: by depth, or by slope when the
  * ramp says so. Water shallower than [shallow] metres gets red stripes over it, whatever the
- * colours and the range.
+ * colours and the range, and a solid red rim round each patch of it, so a shoal too small to
+ * catch a stripe is still red.
  */
 export function renderDepth(values, cols, rows, rampIn, { cellX, cellY, shade, shallow = shallowMark } = {}) {
   const ramp = normalised(rampIn);
@@ -197,7 +217,8 @@ export function renderDepth(values, cols, rows, rampIn, { cellX, cellY, shade, s
       const i = r * cols + c;
       const v = values[i];
       if (Number.isNaN(v)) continue;
-      const stripe = shallow > 0 && v <= 0 && v > -shallow ? shallowStripe(c, r) : null;
+      const stripe = shallow > 0 && isShallow(v, shallow)
+        ? (onShallowRim(values, cols, rows, c, r, shallow) ? SHALLOW_RED : shallowStripe(c, r)) : null;
       if (stripe) {
         out[i * 4] = stripe[0];
         out[i * 4 + 1] = stripe[1];

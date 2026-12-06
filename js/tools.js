@@ -44,6 +44,30 @@ export function distanceBoth(metres) {
 
 export const bearingText = (degrees) => `${String(Math.round(degrees) % 360).padStart(3, '0')}°T`;
 
+/** A longitude put back between -180 and 180. */
+export const wrapLng = (lng) => ((((lng + 180) % 360) + 360) % 360) - 180;
+
+/** The change in longitude from [a] to [b] the short way round: across 180° when that is shorter. */
+export function lngStep(a, b) {
+  let d = b - a;
+  if (d > 180) d -= 360;
+  else if (d < -180) d += 360;
+  return d;
+}
+
+/**
+ * [points] with each longitude carried on from the one before, so a line drawn through them
+ * takes the short way across 180° (the map draws longitudes past 180 where they belong).
+ * Only for drawing and fitting: points are kept between -180 and 180.
+ */
+export function unwrapped(points) {
+  let lng = 0;
+  return points.map((p, i) => {
+    lng = i ? lng + lngStep(points[i - 1].lng, p.lng) : p.lng;
+    return { ...p, lng };
+  });
+}
+
 // ---------------------------------------------------------------- which tool is on
 
 let map = null;
@@ -69,6 +93,11 @@ function paint() {
 /** Turns a tool on, or off again if it is the one that is on. */
 export function toggle(name) {
   const next = tool === name ? 'none' : name;
+  // The man overboard card stays in sight: no tool that writes in the card goes on while it is up.
+  if (next !== 'none' && next !== 'waypoint' && mobActive()) {
+    toast('End the man overboard alert first');
+    return;
+  }
   if (tool !== 'none') tools.get(tool)?.off?.();
   tool = next;
   if (tool !== 'none') tools.get(tool)?.on?.();
@@ -116,7 +145,7 @@ export function hideCard(id = null) {
 const measured = [];
 
 function drawMeasure() {
-  const coordinates = measured.map((p) => [p.lng, p.lat]);
+  const coordinates = unwrapped(measured).map((p) => [p.lng, p.lat]);
   map.getSource('sb-measure')?.setData({
     type: 'FeatureCollection',
     features: [
@@ -167,48 +196,138 @@ export function installLayers() {
 
 // ---------------------------------------------------------------- man overboard
 
-/** The waypoint marked for the person in the water, while the alert is on. */
+/** A GPS position older than this is not used to mark the spot or to steer back by. */
+const MOB_FRESH_MS = 15000;
+/** With no new position this long after the press, the spot goes on the last one known, flagged. */
+const MOB_FALLBACK_MS = 10000;
+
+/** Where the person went in, { lat, lng }, while the alert is on. */
 let mob = null;
 let mobWaiting = false;
 let stopFixes = null;
 let letSleep = null;
+/** When the red button was pressed, and the position known then. */
+let pressedAt = 0;
+let pressFix = null;
+/** A line about the mark itself: it went on an old position, or it couldn't be saved. */
+let mobNotes = [];
+/** What the card says now ('live', 'stale', 'off', 'wait', 'wait-off'), so a tick redraws it only on a change. */
+let mobState = '';
+let mobTicker = null;
+let fallbackTimer = null;
+
+/** The latest position from the GPS, and when it came by this phone's clock. */
+let fixSeen = null;
+let fixAt = 0;
+
+const GPS_ON_SCREEN = 'The GPS stops when the screen locks or another app is in front: keep SeaBathy on screen.';
+const CALL = 'Call for help: VHF channel 16, or 000.';
 
 const endButton = () => mini('End', endMob, { id: 'mob-end' });
+const gpsButton = () => mini('Turn GPS on', () => gps.turnOn(), { accent: true, id: 'mob-gps' });
 
-function showMob(position) {
+/** The GPS's latest position when it is on and came in the last few seconds, else null. */
+function freshFix() {
+  return gps.isOn() && fixSeen && gps.lastFix() === fixSeen && Date.now() - fixAt < MOB_FRESH_MS ? fixSeen : null;
+}
+
+/** How old a position is, in ms: by when it came if it is the latest, and by its own time stamp. */
+function ageOf(position) {
+  const now = Date.now();
+  const stamped = Number.isFinite(position.timestamp) ? Math.max(0, now - position.timestamp) : 0;
+  return position === fixSeen ? Math.max(now - fixAt, stamped) : stamped;
+}
+
+const ageText = (ms) => (ms < 90000 ? `${Math.round(ms / 1000)} s` : `${Math.round(ms / 60000)} min`);
+
+function showMob(position = freshFix()) {
   if (!mob) return;
-  const here = position ? { lat: position.coords.latitude, lng: position.coords.longitude } : null;
-  const back = here
-    ? `${distanceText(distanceM(here, mob))} back, steer ${bearingText(bearing(here, mob))}`
-    : 'Waiting for the GPS to say where the boat is now…';
+  const state = !gps.isOn() ? 'off' : position ? 'live' : 'stale';
+  mobState = state;
+  const here = state === 'live' ? { lat: position.coords.latitude, lng: position.coords.longitude } : null;
+  // No numbers from an old position: they would not change as the boat moves.
+  const back = here ? `${distanceText(distanceM(here, mob))} back, steer ${bearingText(bearing(here, mob))}`
+    : state === 'off' ? 'The GPS is off: no way back can be shown.'
+      : 'No new GPS position: the way back shows again when one comes.';
   showCard({
     id: 'mob', alert: true, label: 'MAN OVERBOARD', head: [endButton()],
-    lines: [back, `Marked at ${units.positionText(mob.lat, mob.lng)}. Call for help: VHF channel 16, or 000.`]
+    lines: [back, `Marked at ${units.positionText(mob.lat, mob.lng)}. ${CALL}`, ...mobNotes, GPS_ON_SCREEN],
+    actions: state === 'off' ? [gpsButton()] : []
   });
 }
 
-async function markMob(position) {
+function showWaiting() {
+  mobState = gps.isOn() ? 'wait' : 'wait-off';
+  showCard({
+    id: 'mob', alert: true, label: 'MAN OVERBOARD', head: [endButton()],
+    lines: ['Waiting for the GPS: the spot is marked at its next position.', ...(gps.isOn() ? [] : ['The GPS is off.']), CALL, GPS_ON_SCREEN],
+    actions: gps.isOn() ? [] : [gpsButton()]
+  });
+}
+
+/** Once a second while the alert is on: the card changes when the GPS goes quiet or off, or comes back. */
+function mobTick() {
+  if (mobWaiting) {
+    if (mobState !== (gps.isOn() ? 'wait' : 'wait-off')) showWaiting();
+    return;
+  }
+  if (!mob) return;
+  const fix = freshFix();
+  if (mobState !== (!gps.isOn() ? 'off' : fix ? 'live' : 'stale')) showMob(fix);
+}
+
+/** No new position came in time: the spot goes on the last one known, with its age on the card. */
+function markFallback() {
+  fallbackTimer = null;
+  if (!mobWaiting) return;
+  const known = gps.lastFix() || pressFix;
+  if (known) markMob(known, `Marked at a GPS position ${ageText(ageOf(known))} old: check it.`);
+}
+
+/** Puts the spot down at [position] and shows the way back. The card never waits on saving the waypoint. */
+async function markMob(position, note = null) {
+  clearTimeout(fallbackTimer);
+  fallbackTimer = null;
   mobWaiting = false;
-  const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  mob = await waypoints.addMarked(position.coords.longitude, position.coords.latitude, { name: `MOB ${time}`, icon: 'mob', color: '#EF4444', desc: 'Man overboard' });
+  const lat = position.coords.latitude;
+  const lng = position.coords.longitude;
+  const spot = { lat, lng };
+  mob = spot;
+  mobNotes = note ? [note] : [];
   try {
     navigator.vibrate?.([400, 150, 400, 150, 400]);
   } catch { /* a phone that doesn't buzz still shows the card */ }
-  showMob(position);
+  showMob(note ? freshFix() : position);
+  const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  try {
+    await waypoints.addMarked(lng, lat, { name: `MOB ${time}`, icon: 'mob', color: '#EF4444', desc: 'Man overboard' });
+  } catch {
+    if (mob !== spot) return;
+    mobNotes = [...mobNotes, "The mark couldn't be saved as a waypoint: write the position down."];
+    showMob();
+    toast("The mark couldn't be saved as a waypoint. The way back is still shown.", 8000);
+  }
 }
 
-async function endMob() {
+function endMob() {
   mob = null;
   mobWaiting = false;
+  mobNotes = [];
+  mobState = '';
+  clearTimeout(fallbackTimer);
+  fallbackTimer = null;
+  clearInterval(mobTicker);
+  mobTicker = null;
   stopFixes?.();
   stopFixes = null;
   letSleep?.();
   letSleep = null;
   $('#btn-mob').classList.remove('active');
+  document.body.classList.remove('mob-on');
   hideCard('mob');
 }
 
-/** The red button: marks where the boat is now (or at its first fix) and shows the way back. */
+/** The red button: marks where the boat is now (or at its next fix) and shows the way back. */
 export async function manOverboard() {
   if (mob || mobWaiting) {
     const answer = await card({
@@ -218,23 +337,49 @@ export async function manOverboard() {
     if (answer === 'yes') endMob();
     return;
   }
+  // Nothing may sit over the card: the 3D view and an area being drawn are closed first.
+  try {
+    window.SeaBathy3D?.close?.();
+  } catch { /* the 3D view was already going */ }
+  document.getElementById('area-cancel')?.click();
   stop();
+  // Anything left from an earlier alert is let go, so a second tap can't hold two of each.
+  stopFixes?.();
+  letSleep?.();
+  stopFixes = null;
+  letSleep = null;
   mobWaiting = true;
+  pressedAt = Date.now();
+  pressFix = gps.lastFix();
   $('#btn-mob').classList.add('active');
-  letSleep = await holdScreenOn();
-  stopFixes = gps.subscribe((position) => {
-    if (mobWaiting) markMob(position);
-    else showMob(position);
-  });
-  const fix = gps.lastFix();
-  if (fix) {
-    await markMob(fix);
-  } else {
-    gps.turnOn();
-    showCard({
-      id: 'mob', alert: true, label: 'MAN OVERBOARD', head: [endButton()],
-      lines: ['Waiting for the GPS: the spot is marked at its first position.', 'Call for help: VHF channel 16, or 000.']
+  document.body.classList.add('mob-on');
+  try {
+    stopFixes = gps.subscribe((position) => {
+      // A browser can first hand over a position it held from before the press.
+      if (mobWaiting) {
+        if (!(position.timestamp < pressedAt - 2000)) markMob(position);
+      } else showMob(position);
     });
+    mobTicker = setInterval(mobTick, 1000);
+    const fix = freshFix();
+    if (fix) {
+      await markMob(fix);
+    } else {
+      // An old position (the phone was locked, or the GPS lost the sky) is not used straight away.
+      gps.turnOn();
+      showWaiting();
+      fallbackTimer = setTimeout(markFallback, MOB_FALLBACK_MS);
+    }
+    letSleep = await holdScreenOn();
+    if (!mob && !mobWaiting) {
+      letSleep?.();
+      letSleep = null;
+    }
+  } catch {
+    if (!mob) {
+      endMob();
+      toast("Man overboard couldn't start. Note the position and call for help: VHF channel 16, or 000.", 9000);
+    }
   }
 }
 
@@ -282,6 +427,11 @@ export async function goToPosition() {
 
 export function start(theMap) {
   map = theMap;
+  // When each position came, by this phone's clock: man overboard uses only a recent one.
+  gps.subscribe((position) => {
+    fixSeen = position;
+    fixAt = Date.now();
+  });
   register('waypoint', {
     button: '#btn-add',
     hint: 'Tap map to drop a waypoint at the centre crosshair',

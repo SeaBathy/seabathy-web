@@ -156,7 +156,10 @@ async function describe(file) {
   };
 }
 
-/** The whole survey shrunk to at most [GRID_MAX] cells a side, read in strips. */
+/**
+ * The whole survey shrunk to at most [GRID_MAX] cells a side, read in strips. Each overview
+ * cell takes the file cell at its middle, so it sits where the tiles and the readout look for it.
+ */
 async function readOverview(info, onProgress, signal, heights = false) {
   const { tiff, width, height, levels, noData } = info;
   const scale = Math.min(1, GRID_MAX / Math.max(width, height));
@@ -171,15 +174,18 @@ async function readOverview(info, onProgress, signal, heights = false) {
   if (sourceRows > blockRows) sourceRows -= sourceRows % blockRows;
   const outRows = Math.max(1, Math.floor((sourceRows * rows) / level.height));
   const values = new Float32Array(cols * rows);
+  const columns = Int32Array.from({ length: cols }, (_, c) => Math.floor(((c + 0.5) * level.width) / cols));
   for (let r0 = 0; r0 < rows; r0 += outRows) {
     if (signal?.aborted) throw new Error('Cancelled');
     const r1 = Math.min(rows, r0 + outRows);
     const sy0 = Math.floor((r0 * level.height) / rows);
-    const sy1 = Math.max(sy0 + 1, Math.min(level.height, Math.round((r1 * level.height) / rows)));
-    const data = await image.readRasters({
-      window: [0, sy0, level.width, sy1], width: cols, height: r1 - r0, samples: [0], resampleMethod: 'nearest', interleave: false
-    });
-    values.set(data[0], r0 * cols);
+    const sy1 = Math.max(sy0 + 1, Math.min(level.height, Math.ceil((r1 * level.height) / rows)));
+    const data = (await image.readRasters({ window: [0, sy0, level.width, sy1], samples: [0], interleave: false }))[0];
+    for (let r = r0; r < r1; r++) {
+      const sy = Math.min(sy1 - 1, Math.max(sy0, Math.floor(((r + 0.5) * level.height) / rows)));
+      const from = (sy - sy0) * level.width;
+      for (let c = 0; c < cols; c++) values[r * cols + c] = data[from + Math.min(level.width - 1, columns[c])];
+    }
     onProgress?.(r1 / rows);
   }
   let min = Infinity;
@@ -392,6 +398,23 @@ function sourceCoordinates(meta, fromLonLat, lngAt, latAt, cols, rows) {
   return { sx, sy };
 }
 
+/** Cells [c0, r0] to [c1, r1) of the file's [level], as metres (negative down), NaN where there are none. */
+async function readWindow(chart, handle, level, c0, r0, c1, r1, signal) {
+  const meta = chart.tiff;
+  const data = await limited(async () => {
+    if (!handle.images.has(level.index)) handle.images.set(level.index, await handle.tiff.getImage(level.index));
+    const image = handle.images.get(level.index);
+    return (await image.readRasters({ window: [c0, r0, c1, r1], samples: [0], interleave: false }))[0];
+  }, signal);
+  const values = new Float32Array((c1 - c0) * (r1 - r0));
+  const sign = meta.flipped ? -1 : 1;
+  for (let i = 0; i < values.length; i++) values[i] = isNoData(data[i], meta.noData) ? NaN : data[i] * sign;
+  return values;
+}
+
+/** True when the overview holds every cell of the file, so there is nothing finer to read. */
+const overviewIsWhole = (meta) => meta.cols >= meta.width && meta.rows >= meta.height;
+
 /**
  * The depths (metres, negative down, NaN where there are none) at the places [sx], [sy], given
  * in the file's own coordinates, [cols] to a row. They are read from the file's level that
@@ -436,14 +459,7 @@ async function readCells(chart, handle, sx, sy, cols, maxCells, signal) {
     const { c0, r0, c1, r1 } = window;
     const w = c1 - c0;
     const h = r1 - r0;
-    const data = await limited(async () => {
-      if (!handle.images.has(level.index)) handle.images.set(level.index, await handle.tiff.getImage(level.index));
-      const image = handle.images.get(level.index);
-      return (await image.readRasters({ window: [c0, r0, c1, r1], samples: [0], interleave: false }))[0];
-    }, signal);
-    const values = new Float32Array(w * h);
-    const sign = meta.flipped ? -1 : 1;
-    for (let i = 0; i < values.length; i++) values[i] = isNoData(data[i], meta.noData) ? NaN : data[i] * sign;
+    const values = await readWindow(chart, handle, level, c0, r0, c1, r1, signal);
     for (let i = 0; i < out.length; i++) {
       const v = sample(values, w, h, ((sx[i] - bx0) / spanX) * level.width - 0.5 - c0, ((by1 - sy[i]) / spanY) * level.height - 0.5 - r0);
       out[i] = v;
@@ -505,15 +521,106 @@ export async function renderTile(chart, z, x, y, signal) {
   return createImageBitmap(new ImageData(pixels, N, N));
 }
 
-/** The survey's depth at a place, from its overview: metres (negative down), or null. */
+/**
+ * The survey's depth at a place: metres (negative down), or null. Read from the full survey
+ * between the four cells round the place, or from the overview when that holds every cell or
+ * the file can't be read.
+ */
 export async function depthAt(chart, lng, lat) {
   const [west, south, east, north] = chart.bounds;
   if (lng < west || lng > east || lat < south || lat > north) return null;
   const handle = await open(chart);
   const meta = chart.tiff;
   const [px, py] = handle.fromLonLat(lng, lat);
-  const v = sample(handle.grid, meta.cols, meta.rows,
-    ((px - meta.bbox[0]) / (meta.bbox[2] - meta.bbox[0])) * meta.cols - 0.5,
-    ((meta.bbox[3] - py) / (meta.bbox[3] - meta.bbox[1])) * meta.rows - 0.5);
+  const fx = (px - meta.bbox[0]) / (meta.bbox[2] - meta.bbox[0]);
+  const fy = (meta.bbox[3] - py) / (meta.bbox[3] - meta.bbox[1]);
+  if (!overviewIsWhole(meta)) {
+    const level = meta.levels[0];
+    const fc = fx * level.width - 0.5;
+    const fr = fy * level.height - 0.5;
+    if (!(fc >= -0.5 && fr >= -0.5 && fc <= level.width - 0.5 && fr <= level.height - 0.5)) return null;
+    const c0 = Math.max(0, Math.min(level.width - 2, Math.floor(fc)));
+    const r0 = Math.max(0, Math.min(level.height - 2, Math.floor(fr)));
+    try {
+      const values = await readWindow(chart, handle, level, c0, r0, c0 + 2, r0 + 2);
+      const v = sample(values, 2, 2, fc - c0, fr - r0);
+      return v === v ? v : null;
+    } catch { /* the overview below */ }
+  }
+  const v = sample(handle.grid, meta.cols, meta.rows, fx * meta.cols - 0.5, fy * meta.rows - 0.5);
   return v === v ? v : null;
+}
+
+/** Metres across one cell of the full survey. */
+export function cellMetres(chart) {
+  const meta = chart.tiff;
+  const across = (meta.bbox[2] - meta.bbox[0]) / meta.width;
+  if (!meta.crs.geographic) return across;
+  const midLat = (chart.bounds[1] + chart.bounds[3]) / 2;
+  return across * 111320 * Math.cos((midLat * Math.PI) / 180);
+}
+
+/** The most file cells read at once along a line. */
+const MAX_LINE_CELLS = 2_000_000;
+
+/**
+ * Along a line read a cell or so apart (a route's leg): at each place in [lngs], [lats], the
+ * highest of the four cells round it, as metres (negative down), NaN where the survey has
+ * none. The cells come from the full survey, not interpolated, so a reef one cell across
+ * that the line passes over is not smoothed away or stepped over.
+ */
+export async function lineHeights(chart, lngs, lats, signal) {
+  const meta = chart.tiff;
+  const handle = await open(chart);
+  const level = overviewIsWhole(meta) ? null : meta.levels[0];
+  const width = level ? level.width : meta.cols;
+  const height = level ? level.height : meta.rows;
+  const [bx0, by0, bx1, by1] = meta.bbox;
+  const n = lngs.length;
+  const out = new Float32Array(n).fill(NaN);
+  const cs = new Int32Array(n);
+  const rs = new Int32Array(n);
+  const inside = new Uint8Array(n);
+  for (let i = 0; i < n; i++) {
+    const [px, py] = handle.fromLonLat(lngs[i], lats[i]);
+    const fc = ((px - bx0) / (bx1 - bx0)) * width - 0.5;
+    const fr = ((by1 - py) / (by1 - by0)) * height - 0.5;
+    if (!(fc >= -1 && fr >= -1 && fc < width && fr < height)) continue;
+    cs[i] = Math.floor(fc);
+    rs[i] = Math.floor(fr);
+    inside[i] = 1;
+  }
+  let i = 0;
+  while (i < n) {
+    if (!inside[i]) {
+      i++;
+      continue;
+    }
+    // A run of places whose cells are read in one go.
+    let c0 = cs[i], c1 = cs[i] + 2, r0 = rs[i], r1 = rs[i] + 2;
+    let j = i + 1;
+    while (j < n && inside[j]) {
+      const nc0 = Math.min(c0, cs[j]), nc1 = Math.max(c1, cs[j] + 2), nr0 = Math.min(r0, rs[j]), nr1 = Math.max(r1, rs[j] + 2);
+      if ((nc1 - nc0) * (nr1 - nr0) > MAX_LINE_CELLS) break;
+      c0 = nc0; c1 = nc1; r0 = nr0; r1 = nr1;
+      j++;
+    }
+    c0 = Math.max(0, c0); r0 = Math.max(0, r0); c1 = Math.min(width, c1); r1 = Math.min(height, r1);
+    if (c1 > c0 && r1 > r0) {
+      const w = c1 - c0;
+      const values = level ? await readWindow(chart, handle, level, c0, r0, c1, r1, signal) : null;
+      for (let k = i; k < j; k++) {
+        let best = -Infinity;
+        for (let r = Math.max(0, rs[k]); r <= Math.min(height - 1, rs[k] + 1); r++) {
+          for (let c = Math.max(0, cs[k]); c <= Math.min(width - 1, cs[k] + 1); c++) {
+            const v = level ? values[(r - r0) * w + (c - c0)] : handle.grid[r * meta.cols + c];
+            if (v > best) best = v;
+          }
+        }
+        if (best > -Infinity) out[k] = best;
+      }
+    }
+    i = j;
+  }
+  return out;
 }

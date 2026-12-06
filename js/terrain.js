@@ -123,14 +123,41 @@ function boundsWithin(grid, range) {
 
 // ---------------------------------------------------------------- maps to lay on the seabed
 
-/** The Map list in the viewer: the satellite picture, other ready-made maps, then the user's own links. */
+const hostOf = (url) => {
+  try {
+    return new URL(String(url).replace(/[{}]/g, '')).hostname;
+  } catch {
+    return '';
+  }
+};
+
+/** The credit for a map link added in 3D: its server's name, with the name it was given. */
+const linkCredit = (label, url) => {
+  const host = hostOf(url);
+  if (!host) return label;
+  return label && label !== host ? `${label} (Map: ${host})` : `Map: ${host}`;
+};
+
+/**
+ * The Map list in the viewer: the satellite picture, other ready-made maps and the map links
+ * saved in the app (with the credit typed for each), then the links added in 3D.
+ */
 function drapeList() {
+  const added = new Set(customDrapes.map((d) => d.url));
   const ready = [
     ...basemap.SATELLITES.filter((s) => s.canSave).map((s) => ({ id: s.id, label: s.label, maxzoom: s.maxZoom, group: 'default', savable: true, attribution: s.credit })),
-    ...basemap.BASEMAPS.filter((b) => b.url).map((b) => ({ id: `base:${b.id}`, label: b.label, maxzoom: b.maxZoom, group: 'layer', savable: false, attribution: b.credit }))
+    ...basemap.BASEMAPS.filter((b) => b.url).map((b) => ({ id: `base:${b.id}`, label: b.label, maxzoom: b.maxZoom, group: 'layer', savable: false, attribution: b.credit })),
+    ...basemap.state.savedMaps.filter((m) => !added.has(m.url)).map((m) => ({ id: `saved:${m.url}`, label: m.name, maxzoom: 19, group: 'layer', savable: false, attribution: m.credit || linkCredit('', m.url) }))
   ];
-  const own = customDrapes.map((d) => ({ id: d.id, label: d.label, maxzoom: 19, group: 'custom', savable: false, attribution: d.label }));
+  const own = customDrapes.map((d) => ({ id: d.id, label: d.label, maxzoom: 19, group: 'custom', savable: false, attribution: linkCredit(d.label, d.url) }));
   return [...ready, ...own].map((d) => ({ minzoom: 0, offline: false, colour: null, bounds: null, ...d }));
+}
+
+/** The tile link behind a map in the list that isn't a satellite picture, or undefined. */
+function drapeUrl(id) {
+  if (id.startsWith('base:')) return basemap.BASEMAPS.find((b) => `base:${b.id}` === id)?.url;
+  if (id.startsWith('saved:')) return basemap.state.savedMaps.find((m) => `saved:${m.url}` === id)?.url;
+  return customDrapes.find((d) => d.id === id)?.url;
 }
 
 const expand = (template, z, x, y) => template.replace('{z}', z).replace('{x}', x).replace('{y}', y);
@@ -146,7 +173,7 @@ async function drapeTile(id, z, x, y, signal) {
     if (!navigator.onLine) return null;
     return basemap.fetchSatellite(satellite, z, x, y, signal);
   }
-  const url = id.startsWith('base:') ? basemap.BASEMAPS.find((b) => `base:${b.id}` === id)?.url : customDrapes.find((d) => d.id === id)?.url;
+  const url = drapeUrl(id);
   if (!url || !navigator.onLine) return null;
   const response = await fetch(expand(url, z, x, y), { signal });
   return response.ok ? response.arrayBuffer() : null;
@@ -157,26 +184,32 @@ async function saveOffline(id) {
   const preset = basemap.SATELLITES.find((s) => s.id === id && s.canSave);
   if (!preset || !state) return;
   const bounds = state.grid.bounds;
+  // Smaller, slower saves and less zoom than the picture shows live: see SATELLITES.
+  const pace = preset.save || {};
+  const top = pace.maxZoom ?? preset.maxZoom;
+  const most = Math.min(SAVE_TILES, pace.maxTiles ?? SAVE_TILES);
   // From the whole area in one tile, in to the finest zoom that keeps the save a sensible size.
   const span = Math.max(bounds[2] - bounds[0], bounds[3] - bounds[1]);
-  const minZoom = Math.max(0, Math.min(preset.maxZoom, Math.floor(Math.log2(360 / span))));
+  const minZoom = Math.max(0, Math.min(top, Math.floor(Math.log2(360 / span))));
   let maxZoom = minZoom;
-  while (maxZoom < preset.maxZoom && offline.count(bounds, minZoom, maxZoom + 1) <= SAVE_TILES) maxZoom++;
+  while (maxZoom < top && offline.count(bounds, minZoom, maxZoom + 1) <= most) maxZoom++;
   const progress = progressCard('Saving the satellite picture', 'Keep SeaBathy open and on screen until this finishes.');
   const letSleep = await holdScreenOn();
   try {
     const pack = await offline.download({
       source: basemap.satelliteSource(preset.id), label: `${preset.label}: ${state.chart.name}`, bounds, minZoom, maxZoom, signal: progress.signal,
+      perSecond: pace.perSecond, atOnce: pace.atOnce, maxTiles: Math.max(most, offline.count(bounds, minZoom, maxZoom)),
       fetchTile: (z, x, y, signal) => basemap.fetchSatellite(preset, z, x, y, signal),
       onProgress: (n, of, bytes) => progress.set(n / of, `${n.toLocaleString()} of ${of.toLocaleString()} tiles · ${files.formatBytes(bytes)}`)
     });
     progress.close();
     await files.keep();
-    toast(`Saved ${pack.tiles.toLocaleString()} tiles: the satellite picture of this area now works with no signal.`, 6000);
+    toast(pack.stopped ? `Saved ${pack.tiles.toLocaleString()} tiles. ${pack.stopped}`
+      : `Saved ${pack.tiles.toLocaleString()} tiles: the satellite picture of this area now works with no signal.`, pack.stopped ? 9000 : 6000);
   } catch (error) {
     progress.close();
     toast(progress.signal.aborted || files.isCancel(error) ? 'Stopped. Nothing from this save was kept.'
-      : files.isFull(error) ? 'The phone ran out of space. Nothing from this save was kept.' : error.message || "Couldn't save the area.", 7000);
+      : files.isFull(error) ? 'The phone ran out of space. Nothing from this save was kept.' : error?.message || "Couldn't save the area.", 7000);
   } finally {
     letSleep();
   }

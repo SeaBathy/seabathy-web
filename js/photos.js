@@ -26,7 +26,7 @@ async function run(mode, work) {
     const tx = db.transaction(STORE, mode);
     let result;
     tx.oncomplete = () => resolve(result);
-    tx.onerror = () => reject(tx.error);
+    tx.onerror = (event) => reject(event?.target?.error || tx.error || new Error('The save failed'));
     tx.onabort = () => reject(tx.error || new Error('The save was stopped'));
     const request = work(tx.objectStore(STORE));
     if (request) request.onsuccess = () => { result = request.result; };

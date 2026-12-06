@@ -7,7 +7,7 @@ import * as db from './db.js';
 import * as files from './files.js';
 import * as survey from './survey.js';
 import * as offline from './offline.js';
-import { handle, address, tileLat, metresPerPixel } from './tiles.js';
+import { handle, address, tileLat, tileLng, metresPerPixel } from './tiles.js';
 import { paletteById, colorAt, normalised, defaultRamp, renderDepth, MIN_SPAN_METRES, getShallowMark, SHALLOW_RED, shallowStripe } from './depth.js';
 import * as contours from './contours.js';
 
@@ -48,14 +48,21 @@ async function archive(chart) {
   return archives.get(chart.id);
 }
 
-/** A tile's bytes as the chart holds them, or null. A web chart's saved areas are tried first. */
-export async function rawTile(chart, z, x, y, signal, { savedFirst = true } = {}) {
+/**
+ * A tile's bytes as the chart holds them, or null. A web chart's saved areas are tried first.
+ * [strict] is for saving an area: a tile that couldn't be fetched (no signal, a server error)
+ * throws, with the HTTP status when there was one, instead of passing for "no tile here".
+ */
+export async function rawTile(chart, z, x, y, signal, { savedFirst = true, strict = false } = {}) {
   if (chart.where === 'remote') {
     if (savedFirst && offline.hasSaved(tileSource(chart))) {
       const saved = await db.getTile(tileSource(chart), z, x, y);
       if (saved) return saved;
     }
-    if (!navigator.onLine) return null;
+    if (!navigator.onLine) {
+      if (strict) throw new Error('No signal');
+      return null;
+    }
   }
   if (z < chart.minZoom || z > chart.maxZoom) return null;
   try {
@@ -63,8 +70,10 @@ export async function rawTile(chart, z, x, y, signal, { savedFirst = true } = {}
     return tile?.data ?? null;
   } catch (error) {
     // Out of signal part-way, or the request was dropped as the map moved on: no tile.
-    if (chart.where === 'remote' || signal?.aborted) return null;
-    throw error;
+    if (!strict && (chart.where === 'remote' || signal?.aborted)) return null;
+    const status = Number((/Bad response code: (\d+)/.exec(String(error?.message)) || [])[1]);
+    if (status && error && typeof error === 'object') error.status = status;
+    throw error || new Error("Couldn't fetch the tile");
   }
 }
 
@@ -339,6 +348,25 @@ function chartName(written, fileName) {
   return (chosen || 'Chart').slice(0, 80);
 }
 
+/**
+ * The first colour range of a PMTiles depth grid: from the surface down, with depths past the
+ * deep end in its colour, so reef tops and shoals show. Dry land stays clear.
+ */
+const depthGridRamp = () => ({ ...defaultRamp(), shallowMetres: 0, showOutside: true });
+
+/**
+ * A PMTiles chart now shown as depths that still has the old first range (6 to 100 m, the rest
+ * hidden, which left the shallows clear) gets the depth grid's range instead. True when changed.
+ */
+export function openDefaultRange(chart) {
+  if (chart.kind !== 'pmtiles' || chart.view !== 'depth') return false;
+  const r = chart.ramp || {};
+  const first = defaultRamp();
+  if (r.shallowMetres !== first.shallowMetres || r.deepMetres !== first.deepMetres || r.showOutside !== false) return false;
+  chart.ramp = { ...r, shallowMetres: 0, showOutside: true };
+  return true;
+}
+
 /** Builds a chart's record from a PMTiles archive's header and notes. */
 async function describePmtiles(archiveFile, base) {
   let header;
@@ -372,7 +400,7 @@ async function describePmtiles(archiveFile, base) {
     vectorLayers,
     depthField: type === 'mvt' ? depthFieldOf(vectorLayers) : null,
     positiveDown: null,
-    ramp: defaultRamp(),
+    ramp: encoding ? depthGridRamp() : defaultRamp(),
     opacity: type === 'mvt' ? 0.85 : 1,
     visible: true,
     ...base
@@ -478,9 +506,32 @@ function settle(chart) {
   restyle(chart);
 }
 
+/** Depths (not land) from a PMTiles depth grid's tiles already read that are now on screen. */
+function gridDepths(chart) {
+  const view = map.getBounds();
+  const prefix = `${chart.id}/`;
+  const out = [];
+  for (const [key, dem] of demCache) {
+    if (!key.startsWith(prefix)) continue;
+    const [z, x, y] = key.slice(prefix.length).split('/').map(Number);
+    if (tileLng(x + 1, z) < view.getWest() || tileLng(x, z) > view.getEast() || tileLat(y, z) < view.getSouth() || tileLat(y + 1, z) > view.getNorth()) continue;
+    const stride = Math.max(1, Math.floor(dem.values.length / 4000));
+    for (let i = 0; i < dem.values.length; i += stride) {
+      const v = dem.values[i];
+      if (v === v && v <= 0) out.push(v);
+    }
+  }
+  return out;
+}
+
 /** The colour range that fits the chart's own depths: [shallow, deep] metres, or null. */
 export function fittedRange(chart) {
   if (chart.kind === 'geotiff') return chart.tiff.fit.map((v, i) => (i === 0 ? Math.min(0, Math.ceil(v)) : Math.floor(v)));
+  if (chart.view === 'depth') {
+    const depths = gridDepths(chart).sort((a, b) => a - b);
+    if (depths.length < 5) return null;
+    return [Math.min(0, Math.ceil(depths[Math.floor(depths.length * 0.98)])), Math.floor(depths[Math.floor(depths.length * 0.02)])];
+  }
   if (chart.view !== 'vector') return null;
   const values = seenDepths(chart).map((v) => (chart.positiveDown ? -v : v)).sort((a, b) => a - b);
   if (values.length < 5) return null;
@@ -556,6 +607,8 @@ export async function start(theMap, theHooks) {
       await db.remove('charts', chart.id);
       continue;
     }
+    // Depth grids added before 0.4.7 hid the water shallower than 6 m: shown from the surface now.
+    if (openDefaultRange(chart) && !chart.session) await db.put('charts', stored(chart));
     charts.push(chart);
   }
   // A file with no chart is a copy that was cut short (the phone closed the app part-way): it

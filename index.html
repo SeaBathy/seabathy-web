@@ -108,8 +108,17 @@
     // while a new version is being published) says so and tries again, twice, instead of
     // leaving a blank chart.
     (function () {
+      // The map library needs iOS 16.4 or newer (class static blocks arrived at the same time).
+      var tooOld = false;
+      try { new Function('class A { static {} }'); } catch (e) { tooOld = true; }
+      if (tooOld) {
+        document.addEventListener('DOMContentLoaded', function () {
+          document.getElementById('fatal').hidden = false;
+          document.getElementById('fatal-text').textContent = 'SeaBathy needs iOS 16.4 or newer (or a current Chrome, Edge, Firefox or Safari). Update the phone\'s software, then open SeaBathy again.';
+        });
+      }
       function failed() {
-        if (document.body.classList.contains('ready')) return;
+        if (tooOld || document.body.classList.contains('ready')) return;
         var tries = Number(sessionStorage.getItem('startTries') || 0);
         document.getElementById('fatal').hidden = false;
         if (tries < 2) {

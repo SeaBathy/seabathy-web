@@ -1,15 +1,21 @@
 SeaBathy web app: third-party notices
 
 SeaBathy itself is free software under the GNU General Public License, version 3 (see the
-LICENSE file). It includes the open-source libraries below, in the vendor folder, unchanged.
-Each is listed with the licence it comes under, followed by the libraries it is itself built
-from. The same texts for the five libraries used directly are also in vendor/licenses.
+LICENSE file). It includes the open-source libraries below, in the vendor folder, as released,
+except that the two three.js add-ons (three-OrbitControls.js, three-CSS2DRenderer.js) import
+three.js from the copy beside them (three.module.min.js) instead of from 'three'. Each is listed
+with the licence it comes under, followed by the libraries it is itself built from. The same
+texts for the five libraries used directly are also in vendor/licenses.
 
 The font used for labels on the chart is Open Sans, under the SIL Open Font License 1.1
-(see glyphs/LICENSE.txt).
+(see glyphs/LICENSE.txt). Older Open Sans releases are under the Apache License 2.0, whose full
+text is further down in this file.
 
-Map and depth data are not part of the app. They are fetched from their own servers and are
-credited in the app (Menu, About) and in the README.
+The app also carries small data files in the data folder (marine park zones, reef and island
+names, boat ramps, buoys and beacons, and the list of AusSeabed sources). They are not under
+the GPL: each keeps its source's licence (ODbL 1.0 or CC BY), as listed in data/LICENSE.md.
+Other map and depth data are fetched from their own servers. All of it is credited in the app
+(Layers menu, Settings, About) and in the README.
 
 -------------------------------------------------------------------------------
 maplibre-gl 6.17.0

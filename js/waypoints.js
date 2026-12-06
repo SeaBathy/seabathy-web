@@ -64,11 +64,12 @@ function draw(waypoint) {
   markers.set(waypoint.id, new Marker({ element: node, anchor: 'top', offset: [0, -13] }).setLngLat([waypoint.lng, waypoint.lat]).addTo(map));
 }
 
-async function save(waypoint) {
+/** Saves and draws a waypoint. [quiet] leaves telling the rest of the app to the caller (a long import tells it once). */
+async function save(waypoint, { quiet = false } = {}) {
   await db.put('waypoints', waypoint);
   if (!waypoints.includes(waypoint)) waypoints.push(waypoint);
   draw(waypoint);
-  changed();
+  if (!quiet) changed();
 }
 
 async function remove(waypoint) {
@@ -406,25 +407,32 @@ export async function exportGpx(routes = []) {
  */
 export async function addAll(found, photoOf = null) {
   let added = 0;
-  for (const w of found) {
-    if (!Number.isFinite(w.lat) || !Number.isFinite(w.lng)) continue;
-    const same = waypoints.some((o) => o.name === (w.name || o.name) && Math.abs(o.lat - w.lat) < 1e-6 && Math.abs(o.lng - w.lng) < 1e-6);
-    if (same) continue;
-    const kept = [];
-    if (photoOf && Array.isArray(w.photos)) {
-      for (const photo of w.photos) {
-        const here = await photoOf(photo);
-        if (here) kept.push(here);
+  try {
+    for (const w of found) {
+      // Only real places: a damaged or hand-edited file can hold anything.
+      if (!w || typeof w !== 'object' || !Number.isFinite(w.lat) || !Number.isFinite(w.lng) || Math.abs(w.lat) > 90 || Math.abs(w.lng) > 180) continue;
+      const name = typeof w.name === 'string' && w.name.trim() ? w.name.slice(0, 60) : '';
+      const same = waypoints.some((o) => o.name === (name || o.name) && Math.abs(o.lat - w.lat) < 1e-6 && Math.abs(o.lng - w.lng) < 1e-6);
+      if (same) continue;
+      const kept = [];
+      if (photoOf && Array.isArray(w.photos)) {
+        for (const photo of w.photos) {
+          const here = await photoOf(photo);
+          if (here) kept.push(here);
+        }
       }
+      await save({
+        id: newId(), name: name || nextName(), lat: w.lat, lng: w.lng, desc: typeof w.desc === 'string' ? w.desc.slice(0, 2000) : '',
+        color: COLOURS.includes(w.color) ? w.color : COLOURS[0],
+        icon: ICONS.some((i) => i.id === w.icon) ? w.icon : 'marker',
+        created: Date.now(),
+        ...(kept.length ? { photos: kept } : {})
+      }, { quiet: true });
+      added++;
     }
-    await save({
-      id: newId(), name: w.name || nextName(), lat: w.lat, lng: w.lng, desc: w.desc || '',
-      color: COLOURS.includes(w.color) ? w.color : COLOURS[0],
-      icon: ICONS.some((i) => i.id === w.icon) ? w.icon : 'marker',
-      created: Date.now(),
-      ...(kept.length ? { photos: kept } : {})
-    });
-    added++;
+  } finally {
+    // One redraw of the lists for the whole import, not one per waypoint.
+    if (added) changed();
   }
   return { added, skipped: found.length - added };
 }
@@ -463,5 +471,12 @@ export async function start(theMap) {
   map = theMap;
   showNames = await db.setting.get('waypointNames', true);
   waypoints.push(...await db.all('waypoints'));
-  for (const waypoint of waypoints) draw(waypoint);
+  for (const waypoint of waypoints) {
+    // One that can't be drawn (a bad place from an old backup) mustn't stop the app starting.
+    try {
+      draw(waypoint);
+    } catch (error) {
+      console.warn('Skipped a waypoint that cannot be drawn', waypoint?.id, error);
+    }
+  }
 }

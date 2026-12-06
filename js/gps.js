@@ -16,6 +16,7 @@ let following = false;
 let marker = null;
 let arrow = null;
 let last = null;
+let lastAt = 0; // when the newest fix arrived, by this phone's clock
 let wakeLock = null;
 
 export const isOn = () => watchId !== null;
@@ -34,7 +35,7 @@ export function subscribe(fn) {
  * fix in time). The boat's last position when the GPS is on; else the phone is asked once.
  */
 export function here() {
-  if (isOn() && last) return Promise.resolve({ lat: last.coords.latitude, lng: last.coords.longitude });
+  if (isOn() && last && Date.now() - lastAt < 30000) return Promise.resolve({ lat: last.coords.latitude, lng: last.coords.longitude });
   if (!navigator.geolocation) return Promise.resolve(null);
   return new Promise((resolve) => {
     navigator.geolocation.getCurrentPosition(
@@ -95,6 +96,7 @@ function show(position) {
 function onFix(position) {
   const first = !last;
   last = position;
+  lastAt = Date.now();
   show(position);
   for (const fn of listeners) fn(position);
   if (following) {
@@ -148,6 +150,7 @@ function stop() {
   watchId = null;
   following = false;
   last = null;
+  lastAt = 0;
   marker?.remove();
   marker = null;
   map.getSource('sb-gps')?.setData(EMPTY);

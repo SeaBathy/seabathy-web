@@ -36,7 +36,8 @@ async function run(store, mode, work) {
   return new Promise((resolve, reject) => {
     const tx = db.transaction(store, mode);
     tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
+    // A failed request's error reaches here before the transaction has its own error set.
+    tx.onerror = (event) => reject(event?.target?.error || tx.error || new Error('The save failed'));
     tx.onabort = () => reject(tx.error || new Error('The save was stopped'));
     work(tx.objectStore(store));
   });
@@ -75,6 +76,12 @@ export const setting = {
 export const tileKey = (source, z, x, y) => `${source}/${z}/${x}/${y}`;
 
 export const getTile = (source, z, x, y) => get('tiles', tileKey(source, z, x, y));
+
+/** True when a tile is saved, without reading its bytes. */
+export async function hasTile(source, z, x, y) {
+  const db = await open();
+  return (await asPromise(db.transaction('tiles').objectStore('tiles').getKey(tileKey(source, z, x, y)))) !== undefined;
+}
 
 /** Saves [[key, bytes], …] in one go. */
 export const putTiles = (entries) => run('tiles', 'readwrite', (s) => {

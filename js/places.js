@@ -6,7 +6,9 @@
 // guide only: the official zoning maps are the law.
 //
 // Zone properties: "n" park, "z" official zone name, "s" waters, "src" authority, and the class
-// "c": "nt" no-take, "lim" limited fishing, "gen" fishing under the usual rules.
+// "c": "nt" no-take, "lim" limited fishing, "gen" fishing under the usual rules. Seasonal zones
+// also carry "from" and "to" ("MM-DD", both days included) and are left out of season. The zones
+// are built by the Android repo's tools/zones.
 
 import { setting } from './db.js';
 import * as gps from './gps.js';
@@ -17,10 +19,10 @@ import * as marks from './marks.js';
 import * as tools from './tools.js';
 import { add, card, el, heading, note, openSheet, refreshSheet, row, toast, toggle } from './ui.js';
 
-export const ZONES_CREDIT = 'Marine park zones: DCCEEW, GBRMPA, Queensland Government, NSW DPI, SA DEW, WA DPIRD, CAPAD 2024 (CC BY)';
+export const ZONES_CREDIT = 'Marine park zones: DCCEEW, GBRMPA, Queensland Government, NSW DPI, SA DEW, WA DPIRD, the LIST (State of Tasmania), CAPAD 2024 (CC BY)';
 export const NAMES_CREDIT = 'Names: Geoscience Australia gazetteer, GBRMPA (CC BY 4.0)';
 export const RAMPS_CREDIT = 'Boat ramps: © OpenStreetMap contributors';
-const NOT_OFFICIAL = 'A guide only, from government data that can lag behind changes. The official zoning map and rules for the park are the law: check them before you fish.';
+const NOT_OFFICIAL = 'A guide only, from government data as of November 2026 that can lag behind changes. The official zoning map and rules for the park are the law: check them before you fish. Edges are simplified and can be about 10 m out.';
 
 const NO_TAKE = '#22C55E';
 const LIMITED = '#EAB308';
@@ -28,8 +30,11 @@ const GENERAL = '#60A5FA';
 const RANK = { nt: 3, lim: 2, gen: 1 };
 const AUTHORITIES = {
   DCCEEW: 'Australian Marine Parks (DCCEEW)', GBRMPA: 'Great Barrier Reef Marine Park Authority', 'Qld Gov': 'Queensland Government',
-  'NSW DPI': 'NSW DPI Fisheries', 'SA DEW': 'SA Department for Environment and Water', 'WA DPIRD': 'WA DPIRD fishing orders', CAPAD: 'CAPAD 2024 (park outline)'
+  'NSW DPI': 'NSW DPI Fisheries', 'SA DEW': 'SA Department for Environment and Water', 'WA DPIRD': 'WA DPIRD fishing orders',
+  'TAS LIST': 'the LIST, State of Tasmania (marine reserves)', CAPAD: 'CAPAD 2024 (park outline)'
 };
+/** Waters where CAPAD gives only the park outline, not its zoning. */
+const OUTLINE_ONLY = ['WA', 'NT', 'VIC', 'TAS'];
 /** Every layer here starts "sb-over-": the satellite picture goes under the first of them. */
 const LAYERS = ['sb-over-zones-fill', 'sb-over-zones-line', 'sb-over-zones-label', 'sb-over-names', 'sb-over-ramps'];
 const SOURCES = ['sb-zones', 'sb-names', 'sb-ramps'];
@@ -83,6 +88,53 @@ function rampIcon() {
   return c.getImageData(0, 0, canvas.width, canvas.height);
 }
 
+// ---------------------------------------------------------------- seasonal zones
+// A zone with "from" and "to" ("MM-DD", both days included) applies only in that season, which may
+// run over the new year (from after to). The seasonal zones are in South Australia, so the day is
+// taken there. A season that can't be read counts as all year: the zone is then always shown and
+// warned about, the safe side.
+
+const MMDD = /^(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$/;
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const readable = (value) => typeof value === 'string' && MMDD.test(value);
+
+/** Today as "MM-DD" in Adelaide (the phone's own date if it can't say). */
+export function seasonToday(date = new Date()) {
+  try {
+    const parts = {};
+    for (const part of new Intl.DateTimeFormat('en-AU', { timeZone: 'Australia/Adelaide', month: '2-digit', day: '2-digit' }).formatToParts(date)) parts[part.type] = part.value;
+    const today = `${parts.month}-${parts.day}`;
+    if (MMDD.test(today)) return today;
+  } catch { /* no time zone data: the phone's own date */ }
+  return `${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
+/** Whether a zone with this season applies on [today]; true for no season or one that can't be read. */
+export function inSeason(from, to, today = seasonToday()) {
+  if (!readable(from) || !readable(to)) return true;
+  return from <= to ? today >= from && today <= to : today >= from || today <= to;
+}
+
+/** "1 Nov to 30 Apr", or null when there is no season that can be read. */
+export function seasonLabel(from, to) {
+  if (!readable(from) || !readable(to)) return null;
+  const day = (mmdd) => `${Number(mmdd.slice(3))} ${MONTHS[Number(mmdd.slice(0, 2)) - 1]}`;
+  return `${day(from)} to ${day(to)}`;
+}
+
+/**
+ * The same test as inSeason as a map layer filter, for [today]. "MM-DD" strings sort in date
+ * order, so plain string comparison works. Anything that isn't a 5-letter string counts as all
+ * year. "any" and "all" stop at the first answer, so the comparisons only see strings.
+ */
+export function seasonFilter(today) {
+  const from = ['get', 'from'];
+  const to = ['get', 'to'];
+  const unreadable = (value) => ['any', ['!=', ['typeof', value], 'string'], ['!=', ['length', value], 5]];
+  return ['any', unreadable(from), unreadable(to),
+    ['case', ['<=', from, to], ['all', ['<=', from, today], ['<=', today, to]], ['any', ['<=', from, today], ['<=', today, to]]]];
+}
+
 let drawing = 0;
 
 /** Draws what is switched on: at start, after each change of basemap, and when a switch changes. */
@@ -113,7 +165,10 @@ export async function install() {
   const c = ['get', 'c'];
   const halo = { 'text-halo-color': '#0B1622' };
   if (data.zones) {
-    const only = state.mode === 'notake' ? { filter: ['==', c, 'nt'] } : {};
+    // Seasonal zones out of season are left out. The date is taken each time the zones are drawn
+    // (at every start, change of basemap and switch here): to the day is close enough.
+    const season = seasonFilter(seasonToday());
+    const only = { filter: state.mode === 'notake' ? ['all', ['==', c, 'nt'], season] : season };
     const colour = ['match', c, 'nt', NO_TAKE, 'lim', LIMITED, GENERAL];
     map.addSource('sb-zones', { type: 'geojson', data: data.zones });
     map.addLayer({ id: 'sb-over-zones-fill', type: 'fill', source: 'sb-zones', ...only, paint: { 'fill-color': colour, 'fill-opacity': ['match', c, 'nt', 0.3, 'lim', 0.14, 0.07] } }, TOP);
@@ -175,14 +230,18 @@ function apply() {
 
 function zoneInfo(p) {
   const zone = p.z || '';
-  const restricted = /restricted access|preservation/i.test(zone);
+  const restricted = /restricted access|preservation|closed to public/i.test(zone);
+  // A CAPAD park outline: the park's own zoning, sanctuary zones included, isn't in the data.
+  const outlineOnly = p.src === 'CAPAD' && OUTLINE_ONLY.includes(p.s);
   const [badge, colour, fishing] = p.c === 'nt' ? ['No-take zone', NO_TAKE, `No fishing or collecting of any kind.${restricted ? ' Entry is also restricted.' : ''}`]
     : p.c === 'lim' ? ['Limited fishing', LIMITED, "Some fishing is allowed, with limits on gear, methods or species. Check this zone's rules."]
-      : ['General use', GENERAL, 'Fishing is allowed under the usual rules for the park.'];
+      : outlineOnly ? ['General use', GENERAL, "Park outline: zoning isn't shown here and it may include sanctuary zones. Check the official zoning map."]
+        : ['General use', GENERAL, "May be allowed under the park's rules. Check the official rules."];
   const waters = p.s === 'COM' ? 'Commonwealth' : p.s;
+  const season = seasonLabel(p.from, p.to);
   return {
     badge, colour, title: p.n || badge, subtitle: [zone, waters].filter(Boolean).join(' · '),
-    paragraphs: [`Fishing: ${fishing}`, p.src ? `Zoning from: ${AUTHORITIES[p.src] || p.src}` : null].filter(Boolean),
+    paragraphs: [`Fishing: ${fishing}`, season ? `Seasonal: applies ${season}` : null, p.src ? `Zoning from: ${AUTHORITIES[p.src] || p.src}` : null].filter(Boolean),
     fine: `${NOT_OFFICIAL} ${ZONES_CREDIT}`
   };
 }
@@ -198,7 +257,8 @@ function describeAt(point) {
       fine: `From OpenStreetMap: check it's open and suits your boat. ${RAMPS_CREDIT}`
     };
   }
-  const zones = found([point.x, point.y], 'sb-over-zones-fill');
+  const today = seasonToday();
+  const zones = found([point.x, point.y], 'sb-over-zones-fill').filter((f) => inSeason(f.properties.from, f.properties.to, today));
   if (zones.length) return zoneInfo(zones.reduce((a, b) => ((RANK[b.properties.c] || 0) > (RANK[a.properties.c] || 0) ? b : a)).properties);
   const name = found(box, 'sb-over-names')[0];
   if (name) {
@@ -249,7 +309,7 @@ function loadNoTake() {
             west = Math.min(west, x); east = Math.max(east, x); south = Math.min(south, y); north = Math.max(north, y);
           }
         }
-        zones.push({ name: feature.properties.n || '', type: feature.properties.z || '', west, south, east, north, polygons });
+        zones.push({ name: feature.properties.n || '', type: feature.properties.z || '', from: feature.properties.from, to: feature.properties.to, west, south, east, north, polygons });
       }
       noTake = zones;
       return zones;
@@ -261,10 +321,11 @@ function loadNoTake() {
   return noTakeLoading;
 }
 
-/** The no-take zone holding a position, or null. Loads the zones if they aren't in yet. */
+/** The no-take zone in force today holding a position, or null. Loads the zones if they aren't in yet. */
 export async function noTakeAt(lat, lng) {
   const zones = noTake || await loadNoTake();
-  return zones.find((z) => lat >= z.south && lat <= z.north && lng >= z.west && lng <= z.east && z.polygons.some((rings) => insidePolygon(rings, lng, lat))) || null;
+  const today = seasonToday();
+  return zones.find((z) => inSeason(z.from, z.to, today) && lat >= z.south && lat <= z.north && lng >= z.west && lng <= z.east && z.polygons.some((rings) => insidePolygon(rings, lng, lat))) || null;
 }
 
 /** The boat is at [position]: warns once on the way into a no-take zone, and says when it has left. */
@@ -278,7 +339,7 @@ export async function boatAt(position) {
   const was = inNoTake;
   inNoTake = name;
   if (!name) {
-    toast(`You've left the no-take zone (${was})`, 7000);
+    toast(`SeaBathy no longer shows you in a no-take zone (${was})`, 7000);
     return;
   }
   try {
@@ -321,7 +382,7 @@ export function openPanel() {
         refreshSheet();
       }, { chosen: state.mode === mode, id: `zones-${mode}` })),
       el('div', { class: 'swatches' }, swatch(NO_TAKE, 'No-take'), swatch(LIMITED, 'Limited fishing'), swatch(GENERAL, 'General use')),
-      toggle('Warn when the boat enters a no-take zone', 'While zones are shown, the GPS is on and SeaBathy is on the screen', state.warn, (on) => {
+      toggle('Warn when the boat enters a no-take zone', 'While zones are shown, the GPS is on and SeaBathy is on the screen. An aid only: it can be late or miss a zone.', state.warn, (on) => {
         state.warn = on;
         if (!on) inNoTake = null;
         save();

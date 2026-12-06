@@ -35,10 +35,31 @@ export function tileRange(bounds, z) {
   };
 }
 
+/**
+ * Like tileRange, but the columns are not cut at the 180° line: a box that crosses it (east past
+ * 180, or west before -180, as the map gives them) keeps both sides. x0 is within 0..2^z-1 and x1
+ * may run past the last column; tilesIn wraps those round to the start.
+ */
+export function tileSpan(bounds, z) {
+  const n = 2 ** z;
+  const r = tileRange(bounds, z);
+  let x0 = Math.floor(lngToTileX(bounds[0], z));
+  let x1 = Math.floor(lngToTileX(bounds[2], z) - 1e-9);
+  if (x1 - x0 + 1 >= n) {
+    x0 = 0;
+    x1 = n - 1;
+  } else {
+    const turn = Math.floor(x0 / n) * n;
+    x0 -= turn;
+    x1 -= turn;
+  }
+  return { x0, x1, y0: r.y0, y1: r.y1 };
+}
+
 export function countTiles(bounds, minZoom, maxZoom) {
   let count = 0;
   for (let z = minZoom; z <= maxZoom; z++) {
-    const r = tileRange(bounds, z);
+    const r = tileSpan(bounds, z);
     count += Math.max(0, r.x1 - r.x0 + 1) * Math.max(0, r.y1 - r.y0 + 1);
   }
   return count;
@@ -47,16 +68,18 @@ export function countTiles(bounds, minZoom, maxZoom) {
 /** Every tile of [bounds] from [minZoom] to [maxZoom], coarsest first. */
 export function* tilesIn(bounds, minZoom, maxZoom) {
   for (let z = minZoom; z <= maxZoom; z++) {
-    const r = tileRange(bounds, z);
-    for (let y = r.y0; y <= r.y1; y++) for (let x = r.x0; x <= r.x1; x++) yield [z, x, y];
+    const n = 2 ** z;
+    const r = tileSpan(bounds, z);
+    for (let y = r.y0; y <= r.y1; y++) for (let x = r.x0; x <= r.x1; x++) yield [z, x % n, y];
   }
 }
 
 /** True when tile [z, x, y] lies inside [bounds] and the zoom range. */
 export function tileWithin(bounds, minZoom, maxZoom, z, x, y) {
   if (z < minZoom || z > maxZoom) return false;
-  const r = tileRange(bounds, z);
-  return x >= r.x0 && x <= r.x1 && y >= r.y0 && y <= r.y1;
+  const r = tileSpan(bounds, z);
+  const n = 2 ** z;
+  return y >= r.y0 && y <= r.y1 && ((x >= r.x0 && x <= r.x1) || (x + n >= r.x0 && x + n <= r.x1));
 }
 
 // ---------------------------------------------------------------- the sb:// address
